@@ -257,3 +257,40 @@ test('reordering the channel chain changes the DSP, not only the display', () =>
   c.order.unshift(c.order.pop())
   assert.ok(peak(p, m) > before * 2)
 })
+test('portrait starter keeps all signal routes and avoids overlapping device boxes', () => {
+  const p = validate(example('Live Sound System', true))
+  for (const a of p.nodes)
+    for (const b of p.nodes)
+      if (a !== b) {
+        const w = a.op === 'mixer' ? 254 : 201,
+          h = a.op === 'mixer' ? 296 : 197
+        assert.ok(
+          a.x + w < b.x ||
+            a.y + h < b.y ||
+            b.x + (b.op === 'mixer' ? 254 : 201) < a.x ||
+            b.y + (b.op === 'mixer' ? 296 : 197) < a.y,
+        )
+      }
+  assert.deepEqual(run(p).issues, [])
+  near(peak(p, p.nodes[0]), peakDefault())
+  function peakDefault() {
+    const q = example()
+    return peak(q, q.nodes[0])
+  }
+})
+test('custom connector, cable and source attribution persist in JSON', () => {
+  const p = example('Blank project')
+  const a = create('media'),
+    b = create('active')
+  p.registry.connectors = { Patch: { geometry: 'Patch', pins: 2 } }
+  p.registry.pinouts = { Patch: ['hot', 'return'] }
+  p.registry.cables = { Lead: ['Patch', 'XLR 3'] }
+  a.ports[0].connector = 'Patch'
+  a.provenance = { level: 'User-defined' }
+  a.references = { level: 'test input' }
+  p.nodes = [a, b]
+  p.edges = [link(a.id, 'out', b.id, 'in', 'Lead')]
+  const checked = validate(JSON.parse(JSON.stringify(p)))
+  near(peak(checked, b), lin(a.params.level))
+  assert.equal(checked.nodes[0].references.level, 'test input')
+})

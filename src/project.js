@@ -65,13 +65,25 @@ export function validate(p) {
   for (const [k, v] of Object.entries(p.registry)) {
     if (!Object.hasOwn(reg, k) || typeof v !== 'object' || !v) fail()
     for (const [id, a] of Object.entries(v)) {
-      if (!id || id.length > 80) fail()
+      if (!id || id.length > 80 || id in Object.prototype) fail()
       if (['cables', 'pinouts', 'operations'].includes(k)) {
         if (!Array.isArray(a) || !a.every((x) => typeof x === 'string')) fail()
       } else if (k === 'connectors') {
-        if (!Number.isInteger(a.pins) || a.pins < 1 || a.pins > 512) fail()
+        if (
+          typeof a.geometry !== 'string' ||
+          !Number.isInteger(a.pins) ||
+          a.pins < 1 ||
+          a.pins > 512
+        )
+          fail()
       } else if (k === 'properties') {
-        if (typeof a.title !== 'string' || (a.options && !Array.isArray(a.options))) fail()
+        if (
+          typeof a.title !== 'string' ||
+          (a.options &&
+            (!Array.isArray(a.options) || a.options.some((x) => typeof x !== 'string'))) ||
+          (a.unit != null && typeof a.unit !== 'string')
+        )
+          fail()
       } else if (typeof a !== 'string') fail()
     }
   }
@@ -103,6 +115,8 @@ export function validate(p) {
         !id(n.art)
       )
         fail()
+      for (const attr of ['references', 'provenance'])
+        if (n[attr] && Object.values(n[attr]).some((v) => !str(v))) fail()
       if (n.op === 'amplifier' && typeof n.params.mode !== 'string') fail()
       for (const [k, v] of Object.entries(n.params))
         if (
@@ -137,6 +151,7 @@ export function validate(p) {
         if (
           !id(s.id) ||
           ![s.name, s.connector, s.signal, s.dir, s.protocol, s.gender, s.role].every(str) ||
+          (s.binding != null && !str(s.binding)) ||
           !Number.isFinite(s.channels) ||
           !Object.hasOwn(reg.signals, s.signal) ||
           !Object.hasOwn(reg.connectors, s.connector)
@@ -151,6 +166,7 @@ export function validate(p) {
         !socket(find(g, e.b), e.bp) ||
         !id(e.id) ||
         !str(e.kind) ||
+        (e.kind !== 'Auto' && !Object.hasOwn(reg.cables, e.kind)) ||
         !Number.isFinite(e.loss) ||
         e.loss < 0 ||
         e.loss > 90
@@ -158,10 +174,11 @@ export function validate(p) {
         fail()
   }
   check(p)
-  check({ nodes: Object.values(p.custom), edges: [] })
+  for (const n of Object.values(p.custom)) check({ nodes: [n], edges: [] })
   for (const ev of p.events)
     if (
       (ev.k === 'delay' && (!Number.isFinite(ev.value) || ev.value > 500 || ev.value < 1)) ||
+      ev.k === 'mode' ||
       !id(ev.id) ||
       !Number.isFinite(ev.time) ||
       !Array.isArray(ev.path) ||

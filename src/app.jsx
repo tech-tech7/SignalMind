@@ -28,9 +28,19 @@ import './style.css'
 function initial() {
   try {
     const list = JSON.parse(localStorage.getItem('signal.projects'))
-    if (list?.length) return list.map(validate)
+    if (Array.isArray(list)) {
+      const valid = list.filter((d) => {
+        try {
+          validate(d)
+          return true
+        } catch {
+          return false
+        }
+      })
+      if (valid.length) return valid
+    }
   } catch {}
-  return [example()]
+  return [example(undefined, window.innerWidth < 640)]
 }
 const narrow = () => window.innerWidth < 1050
 function App() {
@@ -107,6 +117,7 @@ function App() {
     h[b].push(p)
     put(d)
     stack([])
+    pick((list) => list.filter((id) => find(at(d, path), id)))
     if (!at(d, path)) {
       setPath([])
       pick([])
@@ -117,6 +128,7 @@ function App() {
     editNode(
       id,
       (d) => {
+        ;(d.provenance ??= {})[k] = 'User-defined'
         if (k === 'mode' && d.op === 'amplifier') setMode(d, v)
         else d.params[k] = v
       },
@@ -196,7 +208,7 @@ function App() {
           .filter((s) =>
             owner.op === 'mixer'
               ? del.includes(s.id)
-              : del.some((k) => s.binding?.startsWith(k + ':')),
+              : del.some((k) => s.binding === k || s.binding?.startsWith(k + ':')),
           )
           .map((s) => s.id)
         owner.ports = owner.ports.filter((s) => !gone.includes(s.id))
@@ -266,6 +278,7 @@ function App() {
                   a = find(at(d, ev.path), ev.node)
                 if (a && Object.hasOwn(a.params, ev.k)) {
                   a.params[ev.k] = ev.value
+                  ;(a.provenance ??= {})[ev.k] = 'Scheduled change'
                   notice(a.name + ' · ' + ev.k + ' = ' + ev.value)
                 }
                 return d

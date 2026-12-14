@@ -1396,3 +1396,46 @@ footer button:not(.bad) .lucide-circle-check {
 .causal svg {
   color: var(--accent);
 }
+@media (max-height: 870px) {
+  .detail section {
+    padding: 10px 16px 12px;
+  }
+  .detail .control {
+    margin: 9px 0;
+  }
+  .detail input[type='range'] {
+    margin: 10px 0 6px;
+  }
+  .detail .meter {
+    margin-top: 8px;
+  }
+  .detail .wave {
+    height: 50px;
+    margin-top: 9px;
+  }
+  .detail .sectionHead > button:first-child {
+    height: 22px;
+  }
+  .detail .field {
+    margin-top: 8px;
+  }
+  .footpad {
+    padding: 11px 14px;
+  }
+}
+@media (max-width: 1280px) {
+  .nodeHead strong {
+    font-size: 16px;
+  }
+  .socket {
+    font-size: 14px;
+  }
+}
+@media (max-width: 640px) {
+  .nodeHead strong {
+    font-size: 18px;
+  }
+  .socket {
+    font-size: 16px;
+  }
+}

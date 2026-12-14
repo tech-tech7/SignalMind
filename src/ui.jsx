@@ -275,6 +275,30 @@ export function Meter({ values, unit = 'dBFS' }) {
     </div>
   )
 }
+function NumberField({ v, set, min, max, step, label }) {
+  const [draft, update] = useState(null)
+  function commit() {
+    if (draft !== null && draft !== '' && Number.isFinite(Number(draft)))
+      set(Math.min(max, Math.max(min, +draft)))
+    update(null)
+  }
+  return (
+    <input
+      type="number"
+      aria-label={label + ' value'}
+      min={min}
+      max={max}
+      step={step}
+      value={draft ?? v}
+      onChange={(e) => update(e.target.value)}
+      onBlur={commit}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') e.currentTarget.blur()
+        if (e.key === 'Escape') update(null)
+      }}
+    />
+  )
+}
 export function Control({ ctx, n, k, edit, info = true }) {
   const { reg, show } = ctx
   const desc = reg.properties[k] || { title: k },
@@ -325,15 +349,7 @@ export function Control({ ctx, n, k, edit, info = true }) {
       <div className="line">
         {head}
         <label className="number">
-          <input
-            type="number"
-            aria-label={label + ' value'}
-            min={min}
-            max={max}
-            step={desc.step}
-            value={v}
-            onChange={(e) => set(Math.min(max, Math.max(min, +e.target.value)))}
-          />
+          <NumberField {...{ v, set, min, max, label }} step={desc.step} />
           {desc.unit}
         </label>
       </div>
@@ -553,7 +569,7 @@ export function Inspector({ ctx }) {
       <div className="scroll detail">
         {tab === 'Properties' ? (
           <>
-            <Section title="General">
+            <Section title="General" closed={isMixer && window.innerHeight < 870}>
               <label className="field">
                 Name
                 <input

@@ -617,7 +617,7 @@ export const create = (key, x = 0, y = 0, name, custom = {}) => {
   const t = clone(custom[key] || devices[key])
   return { ...t, id: uid(), name: name || t.type, x, y }
 }
-export function example(kind = 'Live Sound System') {
+export function example(kind = 'Live Sound System', portrait = false) {
   const p = { id: uid(), name: kind, rate: 48000, registry: {}, custom: {}, events: [], ...block() }
   const add = (...args) => {
     const n = create(...args)
@@ -678,6 +678,18 @@ export function example(kind = 'Live Sound System') {
       ch.params.aux = -5
       wire(mix, add('monitor', 680, 548, 'Stage Monitor'), 'in', 'aux')
     }
+  }
+  if (portrait && kind === 'Live Sound System') {
+    const positions = [
+      [0, 274],
+      [-110, 0],
+      [163, 0],
+      [-110, 650],
+      [163, 650],
+    ]
+    p.nodes.forEach((n, i) => {
+      ;[n.x, n.y] = positions[i]
+    })
   }
   return p
 }

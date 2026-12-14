@@ -55,7 +55,7 @@ const def =
   grad('body', '515660 323640 292d35 23272e 191c21 31353b') +
   grad('glass', '293946 0d1219', v) +
   grad('cone', '101116 393d42 1f2227', v) +
-  '<radialGradient id="sphere" cx=".35" cy=".22" r=".78"><stop stop-color="white"/><stop offset=".44" stop-color="#a9afb4"/><stop offset=".85" stop-color="#4b5058"/><stop offset="1" stop-color="#1c2026"/></radialGradient><radialGradient id="woofer"><stop stop-color="#08090b"/><stop offset=".65" stop-color="#24272b"/><stop offset=".85" stop-color="#3c4147"/><stop offset=".94" stop-color="#0e1014"/></radialGradient><pattern id="mesh" width="3" height="3" patternUnits="userSpaceOnUse" patternTransform="rotate(32)"><path d="M0 0H3V3" fill="none" stroke="#15171a" stroke-width="1.65"/></pattern><pattern id="grill" width="3.4" height="3.4" patternUnits="userSpaceOnUse"><circle cx="1.7" cy="1.7" r="1.25" fill="#010204"/></pattern></defs>'
+  '<radialGradient id="sphere" cx=".35" cy=".22" r=".78"><stop stop-color="white"/><stop offset=".44" stop-color="#a9afb4"/><stop offset=".85" stop-color="#4b5058"/><stop offset="1" stop-color="#1c2026"/></radialGradient><radialGradient id="woofer"><stop stop-color="#08090b"/><stop offset=".65" stop-color="#363c43"/><stop offset=".85" stop-color="#555c66"/><stop offset=".94" stop-color="#0e1014"/></radialGradient><pattern id="mesh" width="3" height="3" patternUnits="userSpaceOnUse" patternTransform="rotate(32)"><path d="M0 0H3V3" fill="none" stroke="#15171a" stroke-width="1.65"/></pattern><pattern id="grill" width="3.4" height="3.4" patternUnits="userSpaceOnUse"><circle cx="1.7" cy="1.7" r="1.12" fill="#010204"/></pattern></defs>'
 const face = 'url(#face)',
   metal = 'url(#metal)',
   silver = 'url(#silver)',
@@ -213,7 +213,7 @@ function speaker(kind) {
     (mon ? '' : rect(4, 4, 76, 126, 'url(#grill)', 5)) +
     rect(36, 117, 13, 8, '#1c2027', 1, '#70767b', 0.7) +
     rect(39, 120, 7, 1.5, '#c1c8d0') +
-    dot(42, 128, 1.25, mint) +
+    dot(42, 128, 1.9, mint) +
     screw(7, 7) +
     screw(76, 7) +
     screw(7, 127) +

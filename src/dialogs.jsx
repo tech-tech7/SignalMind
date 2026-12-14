@@ -131,7 +131,12 @@ function Projects({ ctx }) {
         .slice()
         .reverse()
         .map((k) => (
-          <Row key={k} label={k} Icon={Plus} onClick={() => load(example(k))} />
+          <Row
+            key={k}
+            label={k}
+            Icon={Plus}
+            onClick={() => load(example(k, window.innerWidth < 640))}
+          />
         ))}
       <p>
         Projects autosave in this browser. Export JSON to move them between computers. Loaded sound
@@ -186,7 +191,7 @@ function Device({ ctx, n }) {
             Icon={Save}
             disabled={!safeName(name)}
             onClick={() => {
-              setProject((d) => (d.custom[uid()] = { ...clone(n), type: name }))
+              setProject((d) => (d.custom[uid()] = { ...clone(n), id: uid(), type: name }))
               dismiss()
               notice('Saved to Custom in this project')
             }}
@@ -238,7 +243,16 @@ function Mixer({ ctx, n }) {
     Dynamics: ['gate', 'gateLevel', 'comp', 'threshold', 'ratio', 'limiter', 'ceiling'],
     Routing: ['pan', 'aux', 'aux2', 'pre', 'fx', 'main', 'group', 'dcaOn', 'matrixOn'],
   }
-  const edit = (id, k, v) => editNode(n.id, (d) => (find(d.inside, id).params[k] = v), id + k)
+  const edit = (id, k, v) =>
+    editNode(
+      n.id,
+      (d) => {
+        const ch = find(d.inside, id)
+        ch.params[k] = v
+        ;(ch.provenance ??= {})[k] = 'User-defined'
+      },
+      id + k,
+    )
   function strip(a, i) {
     const master = a === n,
       k = master ? 'master' : 'fader',
@@ -996,9 +1010,19 @@ function Explanation({ ctx, n, k, title }) {
         <>
           <Control {...{ ctx, n, k }} info={false} edit={(key, v) => param(n.id, key, v)} />
           <p>
-            Model input · {String(val)} {def?.unit}{' '}
+            {n.provenance?.[k] || 'Generic model input'} · {String(val)} {def?.unit}{' '}
             {def?.min != null ? ' · range ' + def.min + ' to ' + def.max : ''}
           </p>
+          {field('Source note', n.references?.[k] || '', (ref) =>
+            ctx.editNode(
+              n.id,
+              (d) => {
+                ;(d.references ??= {})[k] = ref
+              },
+              n.id + k + 'ref',
+            ),
+          )}
+          <p>Source notes are user supplied and have not been independently verified.</p>
           {typeof val === 'number' && def?.unit === 'dB' && (
             <p>Linear amplitude ratio for this dB value · {fmt(10 ** (val / 20))}</p>
           )}

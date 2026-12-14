@@ -59,6 +59,8 @@ export function Canvas({ ctx }) {
     [viewport, setViewPort] = useState({ x: 0, y: 0, z: 1 }),
     [size, setSize] = useState([0, 0]),
     [drag, setDrag] = useState(null)
+  const contacts = useRef(new Map()),
+    pinch = useRef(null)
   const area = useRef(),
     gesture = useRef(),
     didMove = useRef(false)
@@ -73,7 +75,10 @@ export function Canvas({ ctx }) {
     height = Math.max(1, ...list.map((a) => a.y + a.h - minY))
   function fit() {
     const [w, h] = size
-    const scale = Math.min(1.12, (w - 64) / width, (h - 160) / height)
+    const scale = Math.max(
+      0.1,
+      Math.min(1.12, (w - (w > 600 ? 52 : 60)) / width, (h - 160) / height),
+    )
     if (w && h)
       setViewPort({
         x: (w - width * scale) / 2 - minX * scale,
@@ -108,14 +113,44 @@ export function Canvas({ ctx }) {
   }
   function start(e, id) {
     if (e.button === 2 || e.target.closest('button,input,select,.tools,.ui')) return
+    const pointers = contacts.current
+    pointers.set(e.pointerId, [e.clientX, e.clientY])
+    const target = e.target.closest('[data-id]') || area.current
+    target.setPointerCapture(e.pointerId)
+    if (pointers.size === 2) {
+      const [[a, b], [c, d]] = [...pointers.values()]
+      const r = area.current.getBoundingClientRect()
+      pinch.current = {
+        dist: Math.max(1, Math.hypot(a - c, b - d)),
+        cx: ((a + c) / 2 - r.left - x) / z,
+        cy: ((b + d) / 2 - r.top - y) / z,
+        z,
+      }
+      gesture.current = null
+      setDrag(null)
+      setWire(null)
+      return
+    }
     const pan = tool === 'Pan' || e.button === 1 || !id
     didMove.current = false
     if (id && !pan && (!selected.includes(id) || e.shiftKey || tool === 'Group'))
       select(id, e.shiftKey || tool === 'Group')
     gesture.current = { pan, from: [e.clientX, e.clientY], id, view: viewport }
-    area.current.setPointerCapture(e.pointerId)
   }
   function move(e) {
+    if (contacts.current.has(e.pointerId)) contacts.current.set(e.pointerId, [e.clientX, e.clientY])
+    if (pinch.current && contacts.current.size === 2) {
+      const [[a, b], [c, d]] = [...contacts.current.values()]
+      const { z: before, cx, cy, dist } = pinch.current
+      const zoom = Math.min(3, Math.max(0.1, (before * Math.hypot(a - c, b - d)) / dist))
+      const r = area.current.getBoundingClientRect()
+      setViewPort({
+        z: zoom,
+        x: (a + c) / 2 - r.left - cx * zoom,
+        y: (b + d) / 2 - r.top - cy * zoom,
+      })
+      return
+    }
     if (wire) setWire({ ...wire, point: local(e) })
     const t = gesture.current
     if (!t) return
@@ -136,6 +171,9 @@ export function Canvas({ ctx }) {
       )
   }
   function end(e) {
+    contacts.current.delete(e.pointerId)
+    if (contacts.current.size < 2) pinch.current = null
+    if (gesture.current?.id && !didMove.current && !inspector && tool === 'Select') openInspector()
     if (drag) graph((d) => d.nodes.forEach((a) => Object.assign(a, drag[a.id])))
     if (gesture.current && !didMove.current && !gesture.current.id) {
       setWire(null)
@@ -168,7 +206,42 @@ export function Canvas({ ctx }) {
   }
   const affected = n && (traceMode || hot) ? trace(g, n.id, traceMode === 'Upstream') : null
   const color = (id, key) => reg.signals[socket(data[id], key)?.signal] || '#aaa'
-  const cablePath = ([ax, ay], [bx, by]) => {
+  const cablePath = ([ax, ay], [bx, by], edge) => {
+    if (edge && bx <= ax && data[edge.a].y + data[edge.a].h + 42 < data[edge.b].y) {
+      const source = data[edge.a],
+        target = data[edge.b]
+      const bend = (source.y + source.h + target.y) / 2 + (by - target.y - target.bar - 28) * 0.55
+      const left = bx - 26 - (by - target.y - target.bar - 20) * 0.36
+      const right = ax + 24 + (ay - source.y - source.bar - 20) * 0.36
+      return (
+        'M' +
+        ax +
+        ' ' +
+        ay +
+        ' Q' +
+        right +
+        ' ' +
+        ay +
+        ' ' +
+        right +
+        ' ' +
+        (ay + 16) +
+        ' V' +
+        (bend - 14) +
+        ' q0 14 -14 14 H' +
+        (left + 14) +
+        ' q-14 0 -14 14 V' +
+        (by - 14) +
+        ' Q' +
+        left +
+        ' ' +
+        by +
+        ' ' +
+        bx +
+        ' ' +
+        by
+      )
+    }
     const cp = Math.max(45, Math.abs(bx - ax) * 0.52)
     return (
       'M' +
@@ -249,6 +322,8 @@ export function Canvas({ ctx }) {
       onPointerMove={move}
       onPointerUp={end}
       onPointerCancel={() => {
+        contacts.current.clear()
+        pinch.current = null
         gesture.current = null
         setDrag(null)
         setWire(null)
@@ -269,7 +344,7 @@ export function Canvas({ ctx }) {
       >
         <svg className="wires">
           {g.edges.map((e) => {
-            const d = cablePath(pos(e.a, e.ap), pos(e.b, e.bp)),
+            const d = cablePath(pos(e.a, e.ap), pos(e.b, e.bp), e),
               bad = issues.some((w) => w.edge === e.id)
             const c = bad ? '#ff6262' : color(e.a, e.ap)
             return (
@@ -478,7 +553,7 @@ export function Canvas({ ctx }) {
                 fill="none"
                 stroke={color(e.a, e.ap)}
                 strokeWidth="7"
-                d={cablePath(pos(e.a, e.ap), pos(e.b, e.bp))}
+                d={cablePath(pos(e.a, e.ap), pos(e.b, e.bp), e)}
               />
             ))}
             {list.map((a) => (
