@@ -5,8 +5,16 @@ class SignalProcessor extends AudioWorkletProcessor {
     this.ticks = 0
     this.port.onmessage = ({ data }) => {
       try {
+        this.revision = data.revision
+        if (data.files) this.positions = {}
         this.files = data.files ?? this.files
-        this.engine = compile(data.project, sampleRate, this.files)
+        this.engine = compile(
+          data.project,
+          sampleRate,
+          this.files,
+          this.positions,
+          data.files ? undefined : this.engine?.graph.memory,
+        )
       } catch (e) {
         this.port.postMessage({ error: e.message })
       }
@@ -22,7 +30,15 @@ class SignalProcessor extends AudioWorkletProcessor {
       r[i] = Math.tanh(block.right[i]) * 0.18
     }
     if (collect)
-      this.port.postMessage({ meters: block.meters, waves: block.waves, issues: block.issues })
+      this.port.postMessage({
+        revision: this.revision,
+        meters: block.meters,
+        waves: block.waves,
+        issues: block.issues,
+        peaks: block.peaks,
+        measurements: block.measurements,
+        states: block.states,
+      })
     return true
   }
 }

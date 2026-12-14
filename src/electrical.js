@@ -181,38 +181,3 @@ export function dc(nodes, edges, warn) {
   )
   return {}
 }
-export function loading(amp, edges, nodes, warn) {
-  const p = amp.params,
-    dist = p.mode.endsWith('V'),
-    bridge = p.mode === 'Bridge'
-  const out = {}
-  for (const port of amp.ports.filter((a) => a.dir === 'out')) {
-    const loads = edges
-      .filter((e) => e.a === amp.id && e.ap === port.id)
-      .map((e) => nodes.find((n) => n.id === e.b)?.params)
-    const voltage = dist ? parseFloat(p.mode) : Math.sqrt(p.watts * p.minimum) * (bridge ? 2 : 1)
-    const total = loads.reduce((s, x) => s + (x?.tap || 0), 0)
-    const list = loads.map((x) => (dist ? voltage ** 2 / x.tap : x.impedance))
-    const known = list.every((x) => x > 0 && isFinite(x))
-    const z =
-      known && list.length
-        ? dist || p.wiring === 'Parallel'
-          ? parallel(list)
-          : series(list)
-        : null
-    if (!known) warn(amp.id, 'Unknown load impedance or power tap.')
-    const overload = dist ? total > p.watts : z !== null && z < p.minimum * (bridge ? 2 : 1)
-    const disabled = (bridge || dist) && port.id === 'outB'
-    if (disabled && loads.length) warn(amp.id, 'Output B is inactive in this mode.')
-    if (overload)
-      warn(amp.id, dist ? 'Tap sum exceeds line rating.' : 'Load below minimum impedance.')
-    out[port.id] = {
-      voltage,
-      z,
-      taps: dist ? total : null,
-      disabled: disabled || !!(overload && p.protection),
-      series: !dist && p.wiring === 'Series',
-    }
-  }
-  return out
-}

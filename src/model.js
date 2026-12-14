@@ -121,6 +121,7 @@ export const operations = {
   pass: ['loss'],
   network: ['kcl', 'current', 'power'],
   custom: ['custom', 'gain'],
+  inlet: ['gain'],
   junction: ['mix'],
   note: [],
 }
@@ -223,6 +224,7 @@ for (const [k, v] of Object.entries({
 }))
   properties[k] = { title: k[0].toUpperCase() + k.slice(1), options: v }
 export const registry = {
+  cableSpecs: {},
   connectors,
   pinouts,
   signals,
@@ -297,7 +299,72 @@ const dynamics = {
   limiter: false,
   ceiling: -1,
 }
-export const blocks = ['Preamp', 'Filters', 'EQ', 'Gate', 'Compressor', 'Limiter']
+export const stageFields = {
+  Preamp: ['gain', 'trim', 'pad', 'polarity'],
+  Filters: ['hpf', 'hp', 'lpf', 'lp'],
+  EQ: ['eq', 'low', 'lowHz', 'lowQ', 'mid', 'midHz', 'midQ', 'high', 'highHz', 'highQ'],
+  Gate: ['gate', 'gateLevel', 'gateAttack', 'gateHold', 'gateRelease', 'gateRange', 'hysteresis'],
+  Compressor: ['comp', 'threshold', 'ratio', 'attack', 'release', 'makeup'],
+  Limiter: ['limiter', 'ceiling'],
+}
+export const blocks = Object.keys(stageFields)
+export const extraDSP = {
+  lowHz: 100,
+  midHz: 1000,
+  highHz: 8000,
+  lowQ: 0.7071,
+  midQ: 0.7071,
+  highQ: 0.7071,
+  attack: 0,
+  release: 60,
+  makeup: 0,
+  gateAttack: 0,
+  gateHold: 0,
+  gateRelease: 60,
+  gateRange: 90,
+  hysteresis: 0,
+}
+Object.assign(dynamics, extraDSP)
+for (const band of ['low', 'mid', 'high']) {
+  const title = band[0].toUpperCase() + band.slice(1)
+  range(band + 'Hz', title + ' frequency', 20, 20000, 'Hz')
+  range(band + 'Q', title + ' Q', 0.1, 20, '', 0.01)
+}
+for (const [k, label, max] of [
+  ['attack', 'Attack', 200],
+  ['release', 'Release', 3000],
+  ['gateAttack', 'Gate attack', 200],
+  ['gateHold', 'Gate hold', 2000],
+  ['gateRelease', 'Gate release', 3000],
+])
+  range(k, label, 0, max, 'ms', 0.1)
+range('makeup', 'Makeup gain', -24, 36, 'dB', 0.1)
+range('hysteresis', 'Gate hysteresis', 0, 30, 'dB', 0.1)
+range('gateRange', 'Closed attenuation', 0, 90, 'dB', 0.1)
+range('nominal', 'Nominal voltage', 0.1, 400, 'V', 0.1)
+range('demand', 'Nominal demand', 0.01, 20000, 'W', 0.01)
+range('tolerance', 'Voltage tolerance', 0, 50, '%')
+range('maxCurrent', 'Current limit', 0, 1000, 'A', 0.01)
+properties.powerMode = { title: 'Supply', options: ['Internal', 'DC', 'AC'] }
+export function setSupply(n, mode) {
+  n.params.powerMode = mode
+  n.ports = n.ports.filter((p) => !p.supply)
+  if (mode === 'Internal') return
+  n.params.nominal ??= mode === 'AC' ? 120 : 12
+  n.params.demand ??= 12
+  n.params.tolerance ??= 10
+  for (const [i, label] of (mode === 'AC' ? ['L', 'N'] : ['+', '−']).entries())
+    n.ports.push(
+      port('power' + i, mode + ' ' + label, 'in', mode, 'Terminal', {
+        supply: true,
+        gender: 'Neutral',
+      }),
+    )
+}
+export const powered = (n) =>
+  ['mixer', 'amplifier', 'processor', 'custom'].includes(n.op) ||
+  (n.op === 'source' && n.params.requires48 === undefined) ||
+  (n.op === 'sink' && n.params.enabled !== undefined)
 export function channel(i) {
   const params = {
     ...dynamics,
@@ -328,14 +395,16 @@ export function channel(i) {
     name: 'Channel ' + i,
     id: 'ch' + i,
     x: 0,
-    y: (i - 1) * 215,
+    y: (i - 1) * 232,
   }
 }
 export function addChannel(n, usb = false) {
   let i = 1
   while (n.inside.nodes.some((a) => a.id === 'ch' + i)) i++
-  let ch = channel(i)
+  const ch = channel(i)
   n.inside.nodes.push(ch)
+  const inlet = n.inside.nodes.find((x) => x.op === 'inlet')
+  if (inlet) inlet.y = Math.max(inlet.y, i * 232)
   n.ports.splice(
     i - 1,
     0,
@@ -345,10 +414,101 @@ export function addChannel(n, usb = false) {
       'in',
       usb ? 'Digital' : 'Analog',
       usb ? 'USB C' : 'XLR 3',
-      usb ? { protocol: 'USB Audio' } : { shared: 'Phantom' },
+      usb ? { protocol: 'USB Audio', channels: 2 } : { shared: 'Phantom' },
     ),
   )
-  n.inside.edges.push(link(ch.id, 'out', 'sum', 'in'))
+  for (const bus of n.inside.nodes.filter((b) => b.sendDefault))
+    addRoute(n, ch.id, bus.id, bus.sendDefault)
+  return ch
+}
+export function addRoute(mix, source, target, settings = {}) {
+  const route = link(source, 'out', target, 'in')
+  route.send = { tap: 'Post', enabled: true, gain: 0, ...settings }
+  mix.inside.edges.push(route)
+  return route
+}
+export function addBus(mix, name, config = {}) {
+  const id = config.id || uid()
+  const bus = {
+    ...template(
+      'Mix bus',
+      'Processing',
+      'rack',
+      'junction',
+      [input('Sum', 'Line', 'Logical'), output('Out', 'Line', 'Logical')],
+      { gain: 0, mute: false },
+    ),
+    id,
+    name,
+    x: 360,
+    y: mix.inside.nodes.filter((n) => n.op === 'junction').length * 240,
+    outputs: [id],
+    inserts: [],
+    ...config,
+  }
+  if (!config.id) {
+    if (config.width === 2) bus.outputs = [id + 'L', id + 'R']
+    bus.outputs.forEach((out, i) =>
+      mix.ports.push(port(out, name + (bus.outputs.length === 2 ? (i ? ' R' : ' L') : ''), 'out')),
+    )
+  }
+  mix.inside.nodes.push(bus)
+  return bus
+}
+// These are presets, not runtime routing code. Each send is a normal internal
+// edge. A project can disconnect, replace or redirect any of them.
+function defaultBuses(n) {
+  addBus(n, 'Main', {
+    id: 'sum',
+    outputs: ['l', 'r'],
+    level: 'master',
+    balance: 'pan',
+    muteKey: 'mute',
+    sendDefault: { when: 'main', pan: true },
+  })
+  addBus(n, 'AUX 1', {
+    id: 'aux1bus',
+    outputs: ['aux'],
+    level: 'aux',
+    sendDefault: { level: 'aux', tap: 'Linked' },
+  })
+  addBus(n, 'AUX 2', {
+    id: 'aux2bus',
+    outputs: ['aux2'],
+    level: 'aux2',
+    sendDefault: { level: 'aux2', tap: 'Linked' },
+  })
+  addBus(n, 'Subgroup', {
+    id: 'subgroup',
+    outputs: ['group'],
+    level: 'bus',
+    sendDefault: { when: 'group' },
+  })
+  addBus(n, 'Matrix', {
+    id: 'matrixBus',
+    outputs: ['matrix'],
+    level: 'matrix',
+    sendDefault: { when: 'matrixOn' },
+  })
+  addBus(n, 'Delay', {
+    id: 'fxBus',
+    outputs: [],
+    level: 'returns',
+    delayKey: 'delay',
+    sendDefault: { level: 'fx' },
+  })
+  addBus(n, 'Monitor', { id: 'monitorBus', outputs: ['monitor'], level: 'monitor' })
+  n.inside.nodes.push({
+    ...template('Return', 'Routing', 'box', 'inlet', [output('Out', 'Line', 'Logical')]),
+    name: 'Return',
+    id: 'returnInput',
+    input: 'return',
+    x: 0,
+    y: 8 * 232,
+  })
+  for (const id of ['subgroup', 'fxBus', 'returnInput']) addRoute(n, id, 'sum')
+  addRoute(n, 'sum', 'monitorBus', { unlessMixer: 'solo' })
+  addRoute(n, 'aux1bus', 'monitorBus', { whenMixer: 'solo', tap: 'Pre' })
 }
 function mixer(kind, digital) {
   const n = template(
@@ -377,22 +537,45 @@ function mixer(kind, digital) {
       monitor: -6,
     },
   )
-  n.inside.nodes.push({
-    ...template(
-      'Mix bus',
-      'Processing',
-      'rack',
-      'junction',
-      [input('Sum', 'Line', 'Logical'), output('Main', 'Line', 'Logical')],
-      { gain: 0 },
-    ),
-    name: 'Mix bus',
-    id: 'sum',
-    x: 360,
-    y: 235,
-  })
+  defaultBuses(n)
   seq(digital ? 8 : 4, (i) => addChannel(n, digital && i === 1))
   return n
+}
+export function upgrade(n) {
+  if (n.op === 'mixer' && !n.inside.nodes.some((x) => x.outputs)) {
+    const old = n.inside,
+      main = old.nodes.find((x) => x.id === 'sum')
+    n.inside = block()
+    defaultBuses(n)
+    Object.assign(n.inside.nodes[0].params, main?.params)
+    for (const node of old.nodes.filter((x) => x.id !== 'sum')) {
+      n.inside.nodes.push(node)
+      if (node.op !== 'channel') continue
+      const original = old.edges.find((e) => e.a === node.id && e.b === 'sum')
+      if (!original) continue
+      for (const bus of n.inside.nodes.filter((x) => x.sendDefault)) {
+        const e = addRoute(n, node.id, bus.id, bus.sendDefault)
+        if (bus.id === 'sum') {
+          e.loss = original.loss
+          e.id = original.id
+        }
+      }
+    }
+    const usb = n.ports.find((p) => p.id === 'ch2' && p.protocol === 'USB Audio')
+    if (usb && usb.channels === 1) usb.channels = 2
+  }
+  if (n.params.eq !== undefined)
+    for (const [k, v] of Object.entries(extraDSP)) {
+      if (k.includes('Hz') || k.endsWith('Q') || n.params.comp !== undefined) n.params[k] ??= v
+    }
+  if (powered(n)) n.params.powerMode ??= 'Internal'
+  if (['supply', 'battery', 'ac'].includes(n.element)) n.params.maxCurrent ??= 0
+  for (const child of n.inside.nodes) upgrade(child)
+  return n
+}
+export function upgradeProject(p) {
+  for (const n of [...p.nodes, ...Object.values(p.custom)]) upgrade(n)
+  return p
 }
 const devices = {}
 const put = (id, ...args) => (devices[id] = template(...args))
@@ -612,6 +795,7 @@ put(
   { gain: 0 },
   { steps: [] },
 )
+for (const t of Object.values(devices)) upgrade(t)
 export const templates = devices
 export const create = (key, x = 0, y = 0, name, custom = {}) => {
   const t = clone(custom[key] || devices[key])
@@ -626,6 +810,16 @@ export function example(kind = 'Live Sound System', portrait = false) {
   }
   const wire = (a, b, bp = 'in', ap = 'out') => p.edges.push(link(a.id, ap, b.id, bp))
   if (kind === 'Blank project') return p
+  if (kind === 'Powered monitor') {
+    const supply = add('supply', 0, 270),
+      monitor = add('monitor', 375, 115)
+    setSupply(monitor, 'DC')
+    supply.params.maxCurrent = 2
+    wire(add('media'), monitor)
+    wire(supply, monitor, 'power0', 't0')
+    wire(supply, monitor, 'power1', 't1')
+    return p
+  }
   if (kind === 'AC transformer') {
     const source = add('ac'),
       t = add('transformer', 320),
@@ -700,6 +894,7 @@ export const examples = [
   '100V distribution',
   '70V distribution',
   'DC voltage divider',
+  'Powered monitor',
   'AC transformer',
   'Blank project',
 ]

@@ -1,3 +1,8 @@
+import { stageFields } from './model.js'
+import { Picker, Dependency, Calculation, Relationship, StageMeters } from './dependency-ui.jsx'
+import { ChannelRoutes, BusEditor, PortPanel, SendRow } from './console.jsx'
+import { portKey, parameter } from './dependencies.js'
+import { checkConnection, cableSpec } from './compatibility.js'
 import React, { useState, useRef } from 'react'
 import {
   X,
@@ -27,6 +32,7 @@ import {
   Search,
   Waypoints,
   GitBranch,
+  Workflow,
 } from 'lucide-react'
 import {
   Btn,
@@ -56,11 +62,10 @@ import {
   uid,
   clone,
   addChannel,
-  trace,
   at,
   link,
 } from './model.js'
-import { compatibility, db, lin } from './engine.js'
+import { db } from './engine.js'
 const field = (label, value, set, options = null, type = 'text') => (
   <label className="field">
     {label}
@@ -204,7 +209,7 @@ function Device({ ctx, n }) {
     </>
   )
 }
-function Order({ c, reorder }) {
+function Order({ c, reorder, bypass }) {
   const order = c.order || []
   return (
     <div className="stageOrder">
@@ -212,6 +217,15 @@ function Order({ c, reorder }) {
         <div className="line" key={name}>
           {name}
           <div className="split">
+            {bypass && (
+              <Btn
+                active={c.bypass?.includes(name)}
+                title={'Bypass ' + name}
+                onClick={() => bypass(name)}
+              >
+                Bypass
+              </Btn>
+            )}
             {[-1, 1].map((j) => (
               <Btn
                 key={j}
@@ -239,25 +253,17 @@ function Mixer({ ctx, n }) {
   const c = find(n.inside, focus)
   const keysets = {
     Input: ['gain', 'trim', 'phantom', 'polarity', 'pad', 'hpf', 'hp', 'lpf', 'lp'],
-    EQ: ['eq', 'low', 'mid', 'high'],
-    Dynamics: ['gate', 'gateLevel', 'comp', 'threshold', 'ratio', 'limiter', 'ceiling'],
+    EQ: stageFields.EQ,
+    Dynamics: [...stageFields.Gate, ...stageFields.Compressor, ...stageFields.Limiter],
     Routing: ['pan', 'aux', 'aux2', 'pre', 'fx', 'main', 'group', 'dcaOn', 'matrixOn'],
   }
-  const edit = (id, k, v) =>
-    editNode(
-      n.id,
-      (d) => {
-        const ch = find(d.inside, id)
-        ch.params[k] = v
-        ;(ch.provenance ??= {})[k] = 'User-defined'
-      },
-      id + k,
-    )
+  const edit = (id, k, v) => ctx.updateProperty(ctx.full(n.id) + '/' + id, k, v)
+  const [page, setPage] = useState('Channels')
   function strip(a, i) {
     const master = a === n,
       k = master ? 'master' : 'fader',
       v = a.params[k],
-      enabled = master || n.inside.edges.some((e) => e.a === a.id && e.b === 'sum')
+      enabled = master || n.inside.edges.some((e) => e.a === a.id && e.send?.enabled !== false)
     const set = (k, v) => (master ? param(a.id, k, v) : edit(a.id, k, v))
     const id = master ? 'master' : a.id,
       values = live.meters[full(n.id) + (master ? '' : '/' + id)]
@@ -287,7 +293,14 @@ function Mixer({ ctx, n }) {
             <i style={{ height: Math.min(100, Math.max(0, (level + 60) / 0.6)) + '%' }} />
           </span>
         </div>
-        <small>{v} dB</small>
+        <button
+          className="faderValue"
+          onClick={() =>
+            show('Dependency', parameter(master ? full(n.id) : full(n.id) + '/' + a.id, k))
+          }
+        >
+          {v} dB
+        </button>
         <div className="split">
           {['mute', 'solo'].map((x) => (
             <Btn
@@ -327,50 +340,69 @@ function Mixer({ ctx, n }) {
           <Btn Icon={Boxes} title="Open internal architecture" onClick={() => enter(n.id)} />
         </div>
       </div>
-      <div className="console">
-        {channels.map(strip)}
-        {strip(n)}
-      </div>
-      <div className="line">
-        <h3>{c ? c.name : 'Main bus'}</h3>
-        {c && (
-          <Btn onClick={() => show('Port', { id: n.id, port: c.id })} Icon={Plug}>
-            Input port
-          </Btn>
-        )}
-      </div>
-      {c && <Tabs items={[...Object.keys(keysets), 'Chain']} value={tab} set={setTab} />}
-      {c && tab === 'Chain' && (
-        <Order
-          c={c}
-          reorder={(order) => editNode(n.id, (d) => (find(d.inside, c.id).order = order))}
-        />
-      )}
-      <div className="controlGrid">
-        {(c ? keysets[tab] || [] : Object.keys(n.params)).map((k) => (
-          <Control
-            key={k}
-            ctx={ctx}
-            n={c || n}
-            k={k}
-            info={!c}
-            edit={(k, v) => (c ? edit(c.id, k, v) : param(n.id, k, v))}
-          />
-        ))}
-      </div>
-      {c && (
+      <Tabs items={['Channels', 'Buses & paths']} value={page} set={setPage} />
+      {page === 'Buses & paths' ? (
+        <BusEditor ctx={ctx} n={n} />
+      ) : (
         <>
-          <Response ctx={ctx} n={c} />
+          <div className="console">
+            {channels.map(strip)}
+            {strip(n)}
+          </div>
+          <div className="line">
+            <h3>{c ? c.name : 'Main bus'}</h3>
+            {c && (
+              <Btn onClick={() => show('Port', { id: n.id, port: c.id })} Icon={Plug}>
+                Input port
+              </Btn>
+            )}
+          </div>
+          {c && (
+            <Tabs items={[...Object.keys(keysets), 'Chain', 'Meters']} value={tab} set={setTab} />
+          )}
+          {c && tab === 'Chain' && (
+            <Order
+              c={c}
+              bypass={(name) =>
+                editNode(n.id, (m) => {
+                  const a = find(m.inside, c.id)
+                  a.bypass = a.bypass?.includes(name)
+                    ? a.bypass.filter((x) => x !== name)
+                    : [...(a.bypass || []), name]
+                })
+              }
+              reorder={(order) => editNode(n.id, (d) => (find(d.inside, c.id).order = order))}
+            />
+          )}
+          <div className="controlGrid">
+            {(c ? keysets[tab] || [] : Object.keys(n.params)).map((k) => (
+              <Control
+                key={k}
+                ctx={ctx}
+                n={c || n}
+                k={k}
+                owner={ctx.full(n.id) + (c ? '/' + c.id : '')}
+                edit={(k, v) => (c ? edit(c.id, k, v) : param(n.id, k, v))}
+              />
+            ))}
+          </div>
+          {c && tab === 'Routing' && <ChannelRoutes ctx={ctx} n={n} c={c} />}
+          {c && <StageMeters ctx={ctx} owner={ctx.full(n.id) + '/' + c.id} />}
+          {c && ['Input', 'EQ', 'Chain'].includes(tab) && (
+            <>
+              <Response ctx={ctx} n={c} />
+              <p>
+                Use Chain to reorder the six processing stages before the fader. Pre-fader sends
+                follow mute. Inspect individual controls inside the channel node.
+              </p>
+            </>
+          )}
           <p>
-            Use Chain to reorder the six processing stages before the fader. Pre-fader sends follow
-            mute. Inspect individual controls inside the channel node.
+            Bus sends, inserts, return paths and monitor feeds are editable under Buses &amp; paths.
+            Select a stage meter to inspect its calculation.
           </p>
         </>
       )}
-      <p>
-        Subgroup 1 feeds both mains. DCA 1 adjusts assigned post-fader levels. FX uses a delayed
-        return. Main Solo switches the monitor output to AUX 1.
-      </p>
     </>
   )
 }
@@ -382,7 +414,11 @@ function Panel({ ctx, n }) {
       <h3>{n.name}</h3>
       <Tabs value={tab} set={setTab} items={['Front', 'Rear', 'Customize']} />
       {tab === 'Rear' ? (
-        <PortList ctx={ctx} n={n} />
+        <>
+          <PortPanel ctx={ctx} n={n} />
+          <p>Illustrative sockets. Select a port for contact assignments and wiring.</p>
+          <PortList ctx={ctx} n={n} />
+        </>
       ) : tab === 'Front' ? (
         <>
           <div className="panelArt">
@@ -400,6 +436,7 @@ function Panel({ ctx, n }) {
               onClick={() => show('Mixer', n.id)}
             />
           )}
+          <StageMeters ctx={ctx} owner={ctx.full(n.id)} />
           <Results ctx={ctx} n={n} />
         </>
       ) : (
@@ -592,13 +629,33 @@ function Builder({ ctx }) {
     </>
   )
 }
+function Contacts({ value, apply, label = 'Pinout in order' }) {
+  const [draft, D] = useState(null)
+  return (
+    <label className="field">
+      {label}
+      <input
+        value={draft ?? value?.join(', ') ?? ''}
+        placeholder="Comma separated"
+        onChange={(e) => D(e.target.value)}
+        onBlur={() => {
+          if (draft !== null) apply(draft ? draft.split(',').map((x) => x.trim()) : undefined)
+          D(null)
+        }}
+      />
+    </label>
+  )
+}
 function PortCard({ ctx, n, keyId }) {
   const { reg, show, editNode, close, g, graph, notice } = ctx
   const s = socket(n, keyId)
   const [fresh, F] = useState(() => port(uid(), 'New port'))
   const value = s || fresh
-  const edit = (key, v) =>
-    s ? editNode(n.id, (d) => (socket(d, s.id)[key] = v)) : F({ ...fresh, [key]: v })
+  const edit = (key, v) => {
+    const patch = { [key]: v, ...(key === 'connector' ? { pinout: undefined } : {}) }
+    if (s) editNode(n.id, (d) => Object.assign(socket(d, s.id), patch))
+    else F({ ...fresh, ...patch })
+  }
   const fields = {
     name: 'Port name',
     role: 'Functional role',
@@ -611,6 +668,9 @@ function PortCard({ ctx, n, keyId }) {
     shared: 'Shared flow',
     maxVoltage: 'Max voltage (V)',
     impedance: 'Impedance (Ω)',
+    sampleRate: 'Sample rate (Hz)',
+    maxCurrent: 'Current limit (A)',
+    currentDraw: 'Current draw (A)',
   }
   const opts = {
     dir: ['in', 'out', 'io'],
@@ -641,12 +701,42 @@ function PortCard({ ctx, n, keyId }) {
           {field(
             label,
             value[k] ?? (k === 'shared' ? 'None' : ''),
-            (v) => edit(k, k === 'channels' ? Math.max(1, Math.floor(v)) : v),
+            (v) =>
+              edit(
+                k,
+                k === 'channels'
+                  ? Math.max(1, Math.floor(v))
+                  : typeof v === 'number'
+                    ? v > 0
+                      ? v
+                      : undefined
+                    : v,
+              ),
             opts[k],
-            ['channels', 'maxVoltage', 'impedance'].includes(k) ? 'number' : 'text',
+            [
+              'channels',
+              'maxVoltage',
+              'impedance',
+              'sampleRate',
+              'maxCurrent',
+              'currentDraw',
+            ].includes(k)
+              ? 'number'
+              : 'text',
           )}
         </React.Fragment>
       ))}
+      <Contacts
+        value={value.pinout || reg.pinouts[value.connector]}
+        apply={(pins) => edit('pinout', pins)}
+      />
+      {s && ctx.analysis.graph.nodes.has(portKey(ctx.full(n.id), s.id)) && (
+        <Row
+          Icon={GitBranch}
+          label="Inspect signal dependencies"
+          onClick={() => show('Dependency', portKey(ctx.full(n.id), s.id))}
+        />
+      )}
       {n.op === 'group' && (
         <label className="field">
           Internal terminal
@@ -731,7 +821,26 @@ function EdgeCard({ ctx, id }) {
     b = find(g, e.b),
     from = socket(a, e.ap),
     to = socket(b, e.bp)
-  const problem = compatibility(from, to, e.kind, reg)
+  const { errors, notes, paths } = checkConnection(from, to, e.kind, reg, e)
+  const spec = cableSpec(e.kind, reg, e)
+  const problem = [
+    ...new Set([...errors, ...ctx.issues.filter((w) => w.edge === id).map((w) => w.text)]),
+  ].join(' ')
+  const editSpec = (k, v) => {
+    const next = { ...e.spec, [k]: v }
+    if (v === undefined || (typeof v === 'number' && v <= 0)) delete next[k]
+    edit('spec', next)
+  }
+  const parent = ctx.path.length
+    ? find(at(ctx.effective, ctx.path.slice(0, -1)), ctx.path.at(-1))
+    : null
+  const findDependency = (type) =>
+    Array.from(ctx.analysis.graph.nodes.values()).find(
+      (node) =>
+        node.edge === e.id && node.id.endsWith(':' + type) && node.owner.startsWith(ctx.full(e.b)),
+    )
+  const lossKey = findDependency('loss')?.id
+  const conductor = findDependency('connected')
   const edit = (k, v) => graph((d) => (d.edges.find((a) => a.id === id)[k] = v))
   return (
     <>
@@ -754,21 +863,126 @@ function EdgeCard({ ctx, id }) {
         onClick={() => show('Port', { id: b.id, port: e.bp })}
       />
       {field('Cable', e.kind, (v) => edit('kind', v), ['Auto', ...Object.keys(reg.cables)])}
-      {field(
-        'Insertion loss (dB)',
-        e.loss,
-        (v) => edit('loss', Math.min(90, Math.max(0, v))),
-        null,
-        'number',
+      {!conductor &&
+        field(
+          'Insertion loss (dB)',
+          e.loss,
+          (v) => edit('loss', Math.min(90, Math.max(0, v))),
+          null,
+          'number',
+        )}
+      {parent?.op === 'mixer' && (
+        <SendRow
+          ctx={ctx}
+          owner={ctx.path.join('/')}
+          mix={parent}
+          route={e}
+          edit={(fn) => ctx.editOwner(ctx.path.join('/'), fn)}
+        />
       )}
-      <p>Amplitude factor · {fmt(e.loss >= 90 ? 0 : 10 ** (-e.loss / 20))} ×</p>
+      {ctx.analysis.graph.nodes.has(lossKey) && (
+        <Row
+          Icon={GitBranch}
+          label="Trace loss through system"
+          onClick={() => show('Dependency', lossKey)}
+        />
+      )}
+      {conductor ? (
+        <Row
+          Icon={GitBranch}
+          label="Inspect circuit dependencies"
+          onClick={() => show('Dependency', conductor.id)}
+        />
+      ) : (
+        <p>Amplitude factor · {fmt(e.loss >= 90 ? 0 : 10 ** (-e.loss / 20))} ×</p>
+      )}
       {from.shared === 'Phantom' && to.shared === 'Phantom' && (
         <p>
           Reverse phantom path ·{' '}
-          {find(b.inside, e.bp)?.params.phantom || b.params.phantom ? '48 V enabled' : 'Off'}
+          {ctx.analysis.graph.nodes.get(ctx.full(e.a) + ':phantom:' + id)?.value
+            ? '48 V enabled'
+            : 'Off or unavailable'}
         </p>
       )}
+      <Section title="Cable specification" closed>
+        {field(
+          'First channel',
+          e.channelStart ?? 1,
+          (v) => edit('channelStart', Math.max(1, Math.floor(v))),
+          null,
+          'number',
+        )}
+        {field(
+          'Channel count',
+          e.channels ?? from.channels,
+          (v) => edit('channels', Math.max(1, Math.floor(v))),
+          null,
+          'number',
+        )}
+        {field(
+          'Cable capacity',
+          spec.channels ?? '',
+          (v) => editSpec('channels', v),
+          null,
+          'number',
+        )}
+        {field(
+          'Voltage limit (V)',
+          spec.maxVoltage ?? '',
+          (v) => editSpec('maxVoltage', v),
+          null,
+          'number',
+        )}
+        {field(
+          'Current limit (A)',
+          spec.maxCurrent ?? '',
+          (v) => editSpec('maxCurrent', v),
+          null,
+          'number',
+        )}
+        {[0, 1].map((i) => (
+          <React.Fragment key={i}>
+            {field(
+              'End ' + (i + 1),
+              spec.genders?.[i] || 'Auto',
+              (v) => {
+                const pair = [...(spec.genders || ['Auto', 'Auto'])]
+                pair[i] = v
+                editSpec('genders', pair)
+              },
+              ['Auto', 'Male', 'Female', 'Plug', 'Socket', 'Neutral'],
+            )}
+          </React.Fragment>
+        ))}
+        <Contacts
+          label="Map A pins to B"
+          value={spec.map}
+          apply={(pins) => {
+            if (pins?.some((p) => !/^\d+$/.test(p)) || pins?.length > 512)
+              return ctx.notice('Enter integer pin numbers separated by commas')
+            editSpec('map', pins?.map(Number))
+          }}
+        />
+      </Section>
+      {paths?.length > 0 && (
+        <Section title="Contact paths" closed>
+          {paths.map((x) => (
+            <div className="line pinRow" key={x.ai}>
+              <span>
+                {x.ai} · {x.source || 'Unknown'}
+              </span>
+              <ChevronRight />
+              <span>
+                {x.bi} · {x.target || 'Unknown'}
+              </span>
+            </div>
+          ))}
+        </Section>
+      )}
       <p className={problem ? 'warning' : 'ok'}>{problem || 'Compatible typed interfaces'}</p>
+      {notes.map((note) => (
+        <p key={note}>{note}</p>
+      ))}
       <p>
         {reg.rules.protocol} Connector fit assumes a mating cable end. Verify individual wiring and
         ratings independently.
@@ -793,7 +1007,9 @@ function Events({ ctx }) {
     [time, T] = useState(2),
     [v, V] = useState(0)
   const n = find(g, id)
-  const opts = Object.keys(n?.params || {}).filter((k) => typeof n.params[k] !== 'string')
+  const opts = Object.keys(n?.params || {}).filter(
+    (k) => typeof n.params[k] !== 'string' && !p.bindings?.[parameter(ctx.full(id), k)],
+  )
   return (
     <>
       <p>
@@ -884,7 +1100,9 @@ function Flows({ ctx }) {
         e,
         s: t,
         t: s,
-        role: find(b.inside, e.bp)?.params.phantom || b.params.phantom ? '48 V' : 'Phantom off',
+        role: ctx.analysis.graph.nodes.get(ctx.full(a.id) + ':phantom:' + e.id)?.value
+          ? '48 V'
+          : 'Phantom off',
       })
   }
   return (
@@ -930,175 +1148,48 @@ function Flows({ ctx }) {
         </>
       )}
       <p>
-        Power and control paths describe wiring. Only the supported DC elements and phantom
-        dependencies are solved. Protocol transport and hardware control are outside this model.
+        Supply paths use the circuit solver. Reverse phantom requires a powered input. Protocol
+        transport and hardware control are outside this model.
       </p>
     </>
   )
 }
-function Explanation({ ctx, n, k, title }) {
-  const { reg, show, param, g, full, live } = ctx
-  const eq = [
-      ...(reg.operations[n.op] || []),
-      ...(n.element === 'transformer' ? ['turns'] : n.element === 'diode' ? ['diode'] : []),
-    ],
-    props = Object.keys(n.params),
-    affected = [...trace(g, n.id)].slice(1)
-  const val = n.params[k],
-    def = reg.properties[k],
-    meter = live.meters[full(n.id)]
-  const activeEquation = title === 'Equation' ? k : null
-  const values = n.params
-  const electrical = live.electrical?.[full(n.id)] || ctx.analysis.electrical[full(n.id)]
-  const gain = (values.gain ?? values.master ?? 0) + (values.trim || 0) - (values.pad ? 20 : 0)
-  const loads = ctx.analysis.loads[full(n.id)]
-  const calc = {
-    gain: gain + ' dB gives a linear multiplier of ' + fmt(lin(gain)) + ' before dynamics.',
-    pan:
-      'Equal-power channel coefficients · L ' +
-      fmt(Math.cos((((values.pan || 0) + 100) * Math.PI) / 400)) +
-      ' · R ' +
-      fmt(Math.sin((((values.pan || 0) + 100) * Math.PI) / 400)) +
-      (n.op === 'mixer' ? ' · Main balance is normalized by √2.' : ''),
-    mix:
-      (n.op === 'mixer' ? n.inside.edges.length : g.edges.filter((e) => e.b === n.id).length) +
-      ' connected input routes.',
-    compressor: values.comp
-      ? 'Threshold ' + values.threshold + ' dBFS · ' + values.ratio + ':1 ratio'
-      : 'Compressor bypassed',
-    source:
-      'At ' +
-      ctx.p.rate +
-      ' Hz sample rate, the ' +
-      values.frequency +
-      ' Hz oscillator advances ' +
-      fmt((2 * Math.PI * values.frequency) / ctx.p.rate) +
-      ' radians per sample.',
-    current:
-      electrical?.current != null ? 'Branch current · ' + fmt(electrical.current) + ' A' : null,
-    power:
-      electrical?.power != null
-        ? fmt(electrical.voltage) +
-          ' V × ' +
-          fmt(electrical.current) +
-          ' A = ' +
-          fmt(electrical.power) +
-          ' W'
-        : null,
-    turns:
-      electrical?.secondary != null
-        ? fmt(electrical.voltage) +
-          ' V × ' +
-          values.turns +
-          ' = ' +
-          fmt(electrical.secondary) +
-          ' V'
-        : null,
-    amplify: loads ? 'Voltage ceiling on A · ' + fmt(loads.out?.voltage) + ' V RMS' : null,
-    parallel: loads?.out?.z ? 'Equivalent A load · ' + fmt(loads.out.z) + ' Ω' : null,
-    distributed:
-      loads?.out?.taps != null
-        ? 'Assigned taps · ' + loads.out.taps + ' W of ' + values.watts + ' W'
-        : null,
-  }
+function Operation({ ctx, n }) {
+  const id = ctx.full(n.id)
+  const calculations = Array.from(ctx.analysis.graph.nodes.values()).filter(
+    (x) => x.owner === id && x.formula,
+  )
   return (
     <>
       <h3>
-        {n.name} · {title === 'Property' ? def?.title || k : title === 'Operation' ? n.op : k}
+        {n.name} · {n.op}
       </h3>
-      {title === 'Property' && (
-        <>
-          <Control {...{ ctx, n, k }} info={false} edit={(key, v) => param(n.id, key, v)} />
-          <p>
-            {n.provenance?.[k] || 'Generic model input'} · {String(val)} {def?.unit}{' '}
-            {def?.min != null ? ' · range ' + def.min + ' to ' + def.max : ''}
-          </p>
-          {field('Source note', n.references?.[k] || '', (ref) =>
-            ctx.editNode(
-              n.id,
-              (d) => {
-                ;(d.references ??= {})[k] = ref
-              },
-              n.id + k + 'ref',
-            ),
-          )}
-          <p>Source notes are user supplied and have not been independently verified.</p>
-          {typeof val === 'number' && def?.unit === 'dB' && (
-            <p>Linear amplitude ratio for this dB value · {fmt(10 ** (val / 20))}</p>
-          )}
-        </>
-      )}
-      {title === 'Equation' && (
-        <div className="formula">
-          {reg.equations[k]}
-          <p>
-            {calc[activeEquation] ||
-              'This relationship depends on the active signal path and operating point.'}
-          </p>
-        </div>
-      )}
-      {title === 'Operation' &&
-        n.steps?.map((s, i) => (
-          <p key={i}>
-            {i + 1}. {s.op} · {s.value}
-          </p>
-        ))}
       <p>
-        {n.type} · Generic assumptions and user edits. Signal propagation follows compatible
-        connections.
+        Active equations in execution order. Select a result to inspect input values and follow its
+        consumers.
       </p>
-      {meter && (
-        <p>
-          Calculated first output peak · {fmt(meter[0])} ·{' '}
-          {['amplifier', 'sink'].includes(n.op) ? 'signal units' : fmt(db(meter[0])) + ' dBFS'}
-        </p>
-      )}
-      {title !== 'Operation' && (
+      <Row
+        Icon={GitBranch}
+        label="Browse dependency graph"
+        onClick={() => ctx.show('Dependencies', id)}
+      />
+      {calculations.map((x) => (
         <Row
-          Icon={GitBranch}
-          label={n.op}
-          sub="Behavioral operation"
-          onClick={() => show('Operation', n.id)}
-        />
-      )}
-      <h4>Device equations</h4>
-      {eq.map((x) => (
-        <Row
-          key={x}
-          label={x}
-          sub={reg.equations[x]}
-          onClick={() => show('Equation', { id: n.id, k: x })}
+          Icon={Workflow}
+          key={x.id}
+          label={x.label}
+          sub={x.formula}
+          onClick={() => ctx.show('Calculation', x.id)}
         />
       ))}
-      <h4>Calculation path</h4>
-      <div className="causal">
-        <span>{title === 'Property' ? def?.title || k : 'Model inputs'}</span>
-        <ChevronRight />
-        <span>{n.op}</span>
-        <ChevronRight />
-        <span>{n.op === 'network' ? 'Circuit result' : 'Output signal'}</span>
-      </div>
-      <h4>Inputs to this model</h4>
+      <h4>Parameters</h4>
       <div className="chips">
-        {props.map((x) => (
-          <button key={x} onClick={() => show('Property', { id: n.id, k: x })}>
-            {reg.properties[x]?.title || x} · {String(n.params[x])}
+        {Object.keys(n.params).map((k) => (
+          <button key={k} onClick={() => ctx.show('Dependency', parameter(id, k))}>
+            {ctx.reg.properties[k]?.title || k} · {String(n.params[k])}
           </button>
         ))}
       </div>
-      <h4>Potentially affected downstream</h4>
-      {affected.map((key) => (
-        <Row
-          key={key}
-          label={find(g, key).name}
-          Icon={Waypoints}
-          onClick={() => {
-            ctx.dismiss()
-            ctx.select(key)
-          }}
-        />
-      ))}
-      {!affected.length && <p>End of path at this level.</p>}
       <Related ctx={ctx} n={n} />
       <Issues ctx={ctx} />
     </>
@@ -1108,6 +1199,50 @@ function Content({ ctx, title, data }) {
   const { show, g, p, reg, n: sel, issues, dismiss, full, live, notice } = ctx
   const n = find(g, data?.id || data) || sel
   switch (title) {
+    case 'Dependencies':
+      return <Picker ctx={ctx} owner={data} />
+    case 'Dependency':
+      return <Dependency ctx={ctx} id={data} />
+    case 'Calculation':
+      return <Calculation ctx={ctx} id={data} />
+    case 'Relationship':
+      return <Relationship ctx={ctx} {...data} />
+    case 'Terminal':
+    case 'Connection': {
+      const path = data.owner.split('/'),
+        nodeId = path.pop()
+      // Wires crossing a composite boundary live on the closest ancestor graph.
+      if (title === 'Connection')
+        while (path.length && !at(ctx.effective, path)?.edges.some((e) => e.id === data.edge))
+          path.pop()
+      const g = at(ctx.effective, path)
+      if (!g) return <p>Device no longer present</p>
+      const scoped = {
+        ...ctx,
+        path,
+        g,
+        full: (id) => [...path, id].join('/'),
+        graph: (fn, key) => ctx.setProject((d) => fn(at(d, path)), key),
+        editNode: (id, fn) => ctx.editOwner([...path, id].join('/'), fn),
+        show: (name, x) =>
+          name === 'Port'
+            ? ctx.show('Terminal', { owner: [...path, x.id].join('/'), port: x.port })
+            : name === 'Cable'
+              ? ctx.show('Connection', { owner: data.owner, edge: x })
+              : ctx.show(name, x),
+        select: (id) => {
+          ctx.navigate(path)
+          ctx.select(id)
+        },
+      }
+      return title === 'Terminal' ? (
+        <PortCard ctx={scoped} n={find(g, nodeId)} keyId={data.port} />
+      ) : g.edges.some((e) => e.id === data.edge) ? (
+        <EdgeCard ctx={scoped} id={data.edge} />
+      ) : (
+        <p>Connection removed</p>
+      )
+    }
     case 'Projects':
       return <Projects ctx={ctx} />
     case 'Builder':
@@ -1119,7 +1254,11 @@ function Content({ ctx, title, data }) {
     case 'Mixer':
       return <Mixer ctx={ctx} n={n} />
     case 'Cable':
-      return <EdgeCard ctx={ctx} id={data} />
+      return g.edges.some((e) => e.id === data) ? (
+        <EdgeCard ctx={ctx} id={data} />
+      ) : (
+        <p>Connection removed</p>
+      )
     case 'Port':
     case 'New port':
       return <PortCard ctx={ctx} n={n} keyId={data.port} />
@@ -1163,13 +1302,26 @@ function Content({ ctx, title, data }) {
         <>
           <h3>{n.name}</h3>
           <p>Processing order before the fader</p>
-          <Order c={n} reorder={(order) => ctx.editNode(n.id, (d) => (d.order = order))} />
+          <StageMeters ctx={ctx} owner={full(n.id)} />
+          <Order
+            c={n}
+            bypass={(name) =>
+              ctx.editNode(
+                n.id,
+                (a) =>
+                  (a.bypass = a.bypass?.includes(name)
+                    ? a.bypass.filter((x) => x !== name)
+                    : [...(a.bypass || []), name]),
+              )
+            }
+            reorder={(order) => ctx.editNode(n.id, (d) => (d.order = order))}
+          />
         </>
       )
-    case 'Operation':
     case 'Property':
-    case 'Equation':
-      return <Explanation ctx={ctx} n={n} title={title} k={data.k} />
+      return <Dependency ctx={ctx} id={parameter(full(n.id), data.k)} />
+    case 'Operation':
+      return <Operation ctx={ctx} n={n} />
     case 'Analyzer':
       return (
         <>
@@ -1306,7 +1458,7 @@ export function Dialogs({ ctx }) {
           <Btn Icon={X} title="Close" onClick={dismiss} />
         </h2>
         <div className="dialogBody scroll">
-          <Content {...{ ctx, title, data }} />
+          <Content key={dialogs.length} {...{ ctx, title, data }} />
         </div>
       </div>
     </div>

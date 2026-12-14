@@ -1,3 +1,4 @@
+import { parameter } from './dependencies.js'
 import React, { useState, useRef, useEffect } from 'react'
 import * as I from 'lucide-react'
 import { art } from './art.js'
@@ -299,7 +300,7 @@ function NumberField({ v, set, min, max, step, label }) {
     />
   )
 }
-export function Control({ ctx, n, k, edit, info = true }) {
+export function Control({ ctx, n, k, edit, info = true, owner = ctx.full(n.id) }) {
   const { reg, show } = ctx
   const desc = reg.properties[k] || { title: k },
     v = n.params[k]
@@ -310,9 +311,10 @@ export function Control({ ctx, n, k, edit, info = true }) {
     <button
       className="controlName"
       disabled={!info}
-      onClick={() => show('Property', { id: n.id, k })}
+      onClick={() => show('Dependency', parameter(owner, k))}
     >
       {label}
+      {ctx.p.bindings?.[parameter(owner, k)] && <I.Link2 />}
       {info && <I.Info size={13} />}
     </button>
   )
@@ -424,6 +426,7 @@ export function Results({ ctx, n }) {
     samples = live.waves[id]
   const param = n.params
   const amps = n.op === 'amplifier' || param.impedance || param.tap
+  const measured = live.measurements || analysis.measurements
   return (
     <>
       {meter && (
@@ -433,46 +436,71 @@ export function Results({ ctx, n }) {
             <Btn title="Open analyzer" Icon={I.Expand} onClick={() => show('Analyzer', n.id)} />
           }
         >
-          {amps ? <p>{fmt(meter[0])} V · sine RMS estimate</p> : <Meter values={meter} />}
+          {amps ? (
+            measured[id + ':rms'] != null ? (
+              <button className="linkrow" onClick={() => show('Dependency', id + ':rms')}>
+                {fmt(measured[id + ':rms'])} V RMS · block
+              </button>
+            ) : (
+              <p>{fmt(meter[0])} V · sine-equivalent peak</p>
+            )
+          ) : (
+            <Meter values={meter} />
+          )}
           <Wave samples={samples} />
         </Section>
       )}
       {elec && (
-        <Section title={n.ports[0]?.signal === 'AC' ? 'Calculated AC · RMS' : 'Calculated DC'}>
+        <Section
+          title={
+            n.params.powerMode === 'AC' || n.ports[0]?.signal === 'AC'
+              ? 'Calculated AC · RMS'
+              : 'Calculated DC'
+          }
+        >
           {Object.entries(elec).map(([k, v]) => (
-            <p key={k}>
+            <button
+              className="linkrow"
+              key={k}
+              onClick={() => show('Dependency', id + ':electrical:' + k)}
+            >
               {k} · {fmt(v)} {{ voltage: 'V', secondary: 'V', current: 'A', power: 'W' }[k]}
-            </p>
+            </button>
           ))}
         </Section>
       )}
       {loads && (
         <Section title="Calculated loads">
           {Object.entries(loads).map(([k, q]) => (
-            <p key={k}>
+            <button key={k} className="linkrow" onClick={() => show('Dependency', q.prefix + 'z')}>
               {socket(n, k)?.name} · {q.z ? fmt(q.z) + ' Ω' : 'No known load'}
               {q.taps != null ? ' · ' + q.taps + ' W' : ''}
               {q.disabled ? ' · Off' : ''}
-            </p>
+            </button>
           ))}
         </Section>
       )}
-      {param.impedance && meter && (
-        <Section title="Sine estimate">
-          <p>
-            {fmt(meter[0] ** 2 / param.impedance)} W ·{' '}
-            {meter[0]
-              ? fmt(param.speakerSensitivity + db(meter[0] / Math.sqrt(param.impedance))) +
-                ' dB SPL at 1 m'
-              : 'Silent'}
-          </p>
+      {measured[id + ':delivered'] != null && (
+        <Section title="Load results">
+          <button className="linkrow" onClick={() => show('Dependency', id + ':delivered')}>
+            {fmt(measured[id + ':delivered'])} W · block mean
+          </button>
+          {measured[id + ':spl'] != null && (
+            <button className="linkrow" onClick={() => show('Dependency', id + ':spl')}>
+              {fmt(measured[id + ':spl'])} dB SPL · estimated at 1 m
+            </button>
+          )}
         </Section>
       )}
     </>
   )
 }
 export function Response({ ctx, n }) {
-  const data = seq(235, (i) => response(n.params, ctx.p.rate, 20 * 1000 ** (i / 234)))
+  const params = { ...n.params }
+  if (n.bypass?.includes('EQ') || (n.inserts && !n.inserts.includes('EQ'))) params.eq = false
+  if (n.bypass?.includes('Filters') || (n.inserts && !n.inserts.includes('Filters')))
+    params.hpf = params.lpf = false
+  const data = seq(235, (i) => response(params, ctx.p.rate, 20 * 1000 ** (i / 234)))
   return (
     <>
       <h4>Filter response · ±24 dB</h4>
@@ -509,6 +537,9 @@ export function PortList({ ctx, n }) {
       </Btn>
     </>
   )
+}
+function analysisState(ctx, n) {
+  return ctx.analysis.states[ctx.full(n.id)] !== false
 }
 export function Inspector({ ctx }) {
   const {
@@ -617,13 +648,50 @@ export function Inspector({ ctx }) {
               </Section>
             ) : null}
             <Results ctx={ctx} n={n} />
+            {n.params.powerMode && (
+              <Section
+                title="Power"
+                closed={n.params.powerMode === 'Internal'}
+                right={
+                  <small className={analysisState(ctx, n) ? 'powerOn' : 'bad'}>
+                    {analysisState(ctx, n)
+                      ? n.params.powerMode === 'Internal'
+                        ? 'Internal'
+                        : 'Powered'
+                      : 'Offline'}
+                  </small>
+                }
+              >
+                {controls([
+                  'powerMode',
+                  ...(n.params.powerMode !== 'Internal' ? ['nominal', 'demand', 'tolerance'] : []),
+                ])}
+                {n.params.powerMode !== 'Internal' && (
+                  <p>
+                    Connect both supply terminals. Nominal voltage and demand define a resistive
+                    load.
+                  </p>
+                )}
+              </Section>
+            )}
+
             {isMixer ? (
               <Section title="Bus controls" closed>
-                {controls(Object.keys(n.params).slice(4))}
+                {controls(
+                  Object.keys(n.params)
+                    .slice(4)
+                    .filter((k) => !['nominal', 'powerMode', 'demand', 'tolerance'].includes(k)),
+                )}
               </Section>
             ) : (
               Object.keys(n.params).length > 0 && (
-                <Section title="Parameters">{controls(Object.keys(n.params))}</Section>
+                <Section title="Parameters">
+                  {controls(
+                    Object.keys(n.params).filter(
+                      (k) => !['nominal', 'powerMode', 'demand', 'tolerance'].includes(k),
+                    ),
+                  )}
+                </Section>
               )
             )}
             <Section title="Connections" closed>
@@ -642,6 +710,15 @@ export function Inspector({ ctx }) {
           </section>
         ) : (
           <>
+            <Section title="Dependencies">
+              <Btn
+                className="wide"
+                Icon={I.GitBranch}
+                onClick={() => show('Dependencies', ctx.full(n.id))}
+              >
+                Explore properties
+              </Btn>
+            </Section>
             <Section title="Signal trace">
               <div className="split">
                 {['Upstream', 'Downstream'].map((mode) => (
@@ -663,17 +740,15 @@ export function Inspector({ ctx }) {
                 {n.op}
                 <I.ChevronRight />
               </button>
-              {(reg.operations[n.op] || []).map((k) => (
-                <button
-                  key={k}
-                  className="linkrow"
-                  onClick={() => show('Equation', { id: n.id, k })}
-                >
-                  <I.Sigma />
-                  {k}
-                  <I.ChevronRight />
-                </button>
-              ))}
+              {Array.from(ctx.analysis.graph.nodes.values())
+                .filter((x) => x.owner === ctx.full(n.id) && x.formula && !x.edge)
+                .map((x) => (
+                  <button key={x.id} className="linkrow" onClick={() => show('Calculation', x.id)}>
+                    <I.Sigma />
+                    {x.label}
+                    <I.ChevronRight />
+                  </button>
+                ))}
               <Response ctx={ctx} n={n} />
             </Section>
             <Section title="Structure">

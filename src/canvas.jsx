@@ -1,3 +1,4 @@
+import { Symbol } from './console.jsx'
 import React, { useState, useRef, useEffect, useLayoutEffect } from 'react'
 import * as I from 'lucide-react'
 import { Btn, Picture, DeviceIcon } from './ui.jsx'
@@ -204,7 +205,32 @@ export function Canvas({ ctx }) {
       }
     }
   }
-  const affected = n && (traceMode || hot) ? trace(g, n.id, traceMode === 'Upstream') : null
+  const dep = ctx.analysis.graph
+  const internal = path.length && ctx.pathNames.length && g.nodes.some((x) => x.op === 'junction')
+  const [showPaths, setPaths] = useState(false)
+  const focus = ctx.rootProperty && dep.nodes.get(ctx.rootProperty)
+  const traced = focus && (traceMode || hot) ? dep.trace(focus.id, traceMode === 'Upstream') : null
+  const owners = traced ? [...traced].map((k) => dep.get(k).owner) : []
+  const affected = traced
+    ? new Set(
+        list
+          .filter((a) => owners.some((id) => id === full(a.id) || id.startsWith(full(a.id) + '/')))
+          .map((a) => a.id),
+      )
+    : n && (traceMode || hot)
+      ? trace(g, n.id, traceMode === 'Upstream')
+      : null
+  const activeEdges = new Set(
+    traced ? [...traced].flatMap((k) => dep.get(k).edges || [dep.get(k).edge]) : [],
+  )
+  const signalOf = (e) =>
+    internal
+      ? path.join('/') + ':route:' + e.id + ':signal:0'
+      : full(e.b) + ':wire:' + e.id + ':signal'
+  const signalPeak = (e) => ctx.live.peaks?.[signalOf(e)] ?? dep.nodes.get(signalOf(e))?.peak
+  const activeWire = (e) =>
+    traced ? activeEdges.has(e.id) : !affected || (affected.has(e.a) && affected.has(e.b))
+
   const color = (id, key) => reg.signals[socket(data[id], key)?.signal] || '#aaa'
   const cablePath = ([ax, ay], [bx, by], edge) => {
     if (edge && bx <= ax && data[edge.a].y + data[edge.a].h + 42 < data[edge.b].y) {
@@ -347,17 +373,39 @@ export function Canvas({ ctx }) {
             const d = cablePath(pos(e.a, e.ap), pos(e.b, e.bp), e),
               bad = issues.some((w) => w.edge === e.id)
             const c = bad ? '#ff6262' : color(e.a, e.ap)
+            const peak = signalPeak(e),
+              flowing = peak > 0
+            const dim =
+              !activeWire(e) ||
+              (internal &&
+                !showPaths &&
+                !bad &&
+                !flowing &&
+                !traced &&
+                n?.id !== e.a &&
+                n?.id !== e.b)
+            const exact = traced && activeEdges.has(e.id)
             return (
               <g
                 key={e.id}
-                opacity={affected && !(affected.has(e.a) && affected.has(e.b)) ? 0.18 : 1}
+                opacity={dim ? (internal ? 0.07 : 0.14) : 1}
                 className="hit"
                 onPointerDown={(evt) => evt.stopPropagation()}
                 onClick={() => show('Cable', e.id)}
               >
-                <path d={d} stroke="#0e1012" strokeWidth="7" />
-                <path d={d} stroke={c} strokeWidth="2.6" />
-                {playing && !bad && (
+                <title>
+                  {data[e.a].name} · {socket(data[e.a], e.ap)?.name} to {data[e.b].name} ·{' '}
+                  {socket(data[e.b], e.bp)?.name}
+                  {peak !== undefined ? ' · peak ' + peak.toPrecision(3) : ''}
+                </title>
+                <path d={d} stroke="#0e1012" strokeWidth={dim ? 0 : 7} />
+                <path
+                  d={d}
+                  stroke={c}
+                  strokeWidth={exact ? 4 : dim ? 1 : 2.6}
+                  strokeDasharray={bad ? '6 4' : undefined}
+                />
+                {playing && flowing && !bad && (
                   <path
                     className="flow"
                     stroke="white"
@@ -366,7 +414,7 @@ export function Canvas({ ctx }) {
                     strokeWidth="2"
                   />
                 )}
-                <path d={d} stroke="transparent" strokeWidth="17" />
+                <path d={d} stroke="transparent" strokeWidth={dim ? 3 : 17} />
               </g>
             )
           })}
@@ -400,6 +448,7 @@ export function Canvas({ ctx }) {
             <div className="nodeHead">
               <DeviceIcon n={a} size={18} />
               <strong>{a.name}</strong>
+              {ctx.analysis.states[full(a.id)] === false && <I.PowerOff color="#f99871" />}
               {issues.some((w) => w.id === full(a.id)) && <I.TriangleAlert color="#ffbb5e" />}
               <Btn
                 title={'Actions for ' + a.name}
@@ -416,7 +465,7 @@ export function Canvas({ ctx }) {
               </div>
             ) : view === 'Schematic' ? (
               <div className="schematic">
-                <DeviceIcon n={a} size={35} />
+                <Symbol n={a} />
               </div>
             ) : null}
             <div className="pins" style={{ top: a.bar }} />
@@ -458,8 +507,21 @@ export function Canvas({ ctx }) {
               ctx.refit()
             }}
           />
+          <Btn
+            title="Property dependencies"
+            Icon={I.GitBranch}
+            onClick={() => show('Dependencies', n ? full(n.id) : undefined)}
+          />
           <Btn title="Flow and dependencies" Icon={I.Waypoints} onClick={() => show('Flows')} />
         </div>
+        {internal && (
+          <Btn
+            title="All routes"
+            Icon={I.Cable}
+            active={showPaths}
+            onClick={() => setPaths(!showPaths)}
+          />
+        )}
         <span className="grow" />
         <div className="tools">
           <I.Layers size={16} />
@@ -518,7 +580,7 @@ export function Canvas({ ctx }) {
         </button>
       ) : traceMode ? (
         <button className="floating" onClick={() => ctx.setTrace('')}>
-          {traceMode} trace · Clear
+          {focus?.label} {traceMode} trace · Clear
         </button>
       ) : null}
       <div className="tools bottomTools">

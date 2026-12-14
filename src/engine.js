@@ -1,37 +1,14 @@
-import { find, socket, library, blocks } from './model.js'
-import { dc, loading } from './electrical.js'
-export const lin = (x) => (x <= -90 ? 0 : 10 ** (x / 20))
-export const db = (x) => 20 * Math.log10(Math.max(1e-6, Math.abs(x)))
+import { find, socket, library } from './model.js'
+import { PropertyGraph, parameter as P, portKey, resolveProperties } from './dependencies.js'
+import { powerNetwork, operating, amplifierLoads } from './power.js'
+import { checkConnection } from './compatibility.js'
+import { lin, db, chain, processStage } from './dsp.js'
+import { compileMixer } from './routing.js'
+export { lin, db, filters, response } from './dsp.js'
+export { compatibility, checkConnection } from './compatibility.js'
 const bound = (v, b = 1) => Math.max(-b, Math.min(v, b))
+const signalUnit = (s) => (['Speaker', '70V', '100V'].includes(s.signal) ? 'V (sine ref.)' : '')
 const audio = ['Mic', 'Line', 'Analog', 'Digital', 'Network', 'Speaker', '70V', '100V']
-export function compatibility(a, b, kind, reg) {
-  if (!a || !b) return 'Missing terminal'
-  if (a.dir === 'in' || b.dir === 'out') return reg.rules.direction
-  if (a.connector === 'Logical' && b.connector !== 'Logical')
-    return 'Use a logical interface for internal routing.'
-  if (
-    a.signal !== b.signal &&
-    !(
-      ['Line', 'Mic', 'Analog'].includes(a.signal) &&
-      ['Line', 'Mic', 'Analog'].includes(b.signal) &&
-      [a.signal, b.signal].includes('Analog')
-    )
-  )
-    return reg.rules.signal
-  if (a.protocol !== b.protocol && ![a.protocol, b.protocol].includes('None'))
-    return reg.rules.protocol
-  const ends = reg.cables[kind]
-  if (
-    kind === 'Auto'
-      ? a.connector !== b.connector
-      : !ends ||
-        ![ends, ends.slice().reverse()].some(([x, y]) => x === a.connector && y === b.connector)
-  )
-    return 'Connector mismatch. Select a matching cable or adapter.'
-  if (a.maxVoltage && b.maxVoltage && a.maxVoltage > b.maxVoltage)
-    return 'Voltage exceeds input rating.'
-  return ''
-}
 export function flatten(g, prefix = '') {
   const nodes = [],
     edges = [],
@@ -55,260 +32,82 @@ export function flatten(g, prefix = '') {
   }
   return { nodes, edges, ports }
 }
-// Normalized RBJ biquads shared by the display and audio thread.
-export function filters(p, rate) {
-  const list = []
-  function add(mode, hz, gain = 0) {
-    const w = (2 * Math.PI * Math.min(rate * 0.48, hz)) / rate,
-      c = Math.cos(w),
-      a = Math.sin(w) / Math.SQRT2,
-      A = 10 ** (gain / 40)
-    const v =
-      mode === 'peak'
-        ? [1 + a * A, -2 * c, 1 - a * A, 1 + a / A, -2 * c, 1 - a / A]
-        : mode === 'hp'
-          ? [(1 + c) / 2, -1 - c, (1 + c) / 2, 1 + a, -2 * c, 1 - a]
-          : [(1 - c) / 2, 1 - c, (1 - c) / 2, 1 + a, -2 * c, 1 - a]
-    list.push(v.map((x) => x / v[3]))
-  }
-  if (p.hpf) add('hp', p.hp)
-  if (p.lpf) add('lp', p.lp)
-  if (p.eq) {
-    if (p.low) add('peak', 100, p.low)
-    if (p.mid) add('peak', 1000, p.mid)
-    if (p.high) add('peak', 8000, p.high)
-  }
-  return list
-}
-export function response(p, rate, hz) {
-  const w = (2 * Math.PI * hz) / rate
-  const mag = (a, b, c) =>
-    Math.hypot(a + b * Math.cos(w) + c * Math.cos(2 * w), b * Math.sin(w) + c * Math.sin(2 * w))
-  return filters(p, rate).reduce((v, [a, b, c, d, e, f]) => v + db(mag(a, b, c) / mag(d, e, f)), 0)
-}
-function strip(p, rate, order = blocks) {
-  const chain = []
-  const g = lin((p.gain || 0) + (p.trim || 0) - (p.pad ? 20 : 0)) * (p.polarity ? -1 : 1)
-  const decay = Math.exp(-1 / (rate * 0.06))
-  for (const name of order) {
-    if (name === 'Preamp' && g !== 1) chain.push((x) => x * g)
-    if (name === 'Filters' || name === 'EQ') {
-      const filterSettings =
-        name === 'Filters' ? { ...p, eq: false } : { ...p, hpf: false, lpf: false }
-      for (const [a, b, c, , e, f] of filters(filterSettings, rate)) {
-        let u = 0,
-          v = 0
-        chain.push((x) => {
-          const y = a * x + u
-          u = b * x - e * y + v
-          v = c * x - f * y
-          return y
-        })
-      }
-    }
-    if (name === 'Gate' && p.gate) {
-      let env = 0
-      const threshold = lin(p.gateLevel)
-      chain.push((x) => {
-        env = Math.max(Math.abs(x), env * decay)
-        return env < threshold ? 0 : x
-      })
-    }
-    if (name === 'Compressor' && p.comp) {
-      let env = 0
-      chain.push((x) => {
-        env = Math.max(Math.abs(x), env * decay)
-        return db(env) > p.threshold ? x * lin((p.threshold - db(env)) * (1 - 1 / p.ratio)) : x
-      })
-    }
-    if (name === 'Limiter' && p.limiter) {
-      const ceiling = lin(p.ceiling)
-      chain.push((x) => bound(x, ceiling))
-    }
-  }
-  return (x) => {
-    for (const stage of chain) x = stage(x)
-    return x
-  }
-}
-const pan = (x) => [Math.cos(((x + 100) * Math.PI) / 400), Math.sin(((x + 100) * Math.PI) / 400)]
-function mixer(n, rate, report) {
-  const p = n.params,
-    sub = n.inside
-  const active = sub.nodes.filter(
-    (c) =>
-      c.op === 'channel' &&
-      sub.edges.some(
-        (e) =>
-          e.a === c.id && e.b === 'sum' && e.ap === 'out' && e.bp === 'in' && e.kind === 'Auto',
-      ),
-  )
-  const solo = active.some((c) => c.params.solo)
-  const channels = active.map((c) => {
-    const t = c.params,
-      apply = strip(t, rate, c.order),
-      [l, r] = pan(t.pan)
-    const route = lin(-sub.edges.find((e) => e.a === c.id && e.b === 'sum').loss)
-    const f = route * lin(t.fader) * lin(t.dcaOn ? p.dca : 0),
-      aux = lin(t.aux),
-      aux2 = lin(t.aux2),
-      send = lin(t.fx)
-    return { id: c.id, apply, t, l, r, f, aux, aux2, send }
-  })
-  const sum = find(sub, 'sum'),
-    gain = lin(p.master) * lin(sum?.params.gain ?? 0)
-  const [ml, mr] = pan(p.pan),
-    delay = new Float32Array(Math.max(1, Math.round((rate * p.delay) / 1000)))
-  let i = 0
-  const ret = lin(p.returns),
-    bus = lin(p.bus),
-    a = lin(p.aux),
-    b = lin(p.aux2),
-    m = lin(p.matrix),
-    mon = lin(p.monitor)
-  return (inputs, out, j) => {
-    let L = 0,
-      R = 0,
-      A = 0,
-      B = 0,
-      fx = 0,
-      group = 0,
-      matrix = 0
-    for (const c of channels) {
-      const t = c.t,
-        pre = c.apply(inputs[c.id] || 0)
-      const post = t.mute || (solo && !t.solo) ? 0 : pre * c.f
-      const send = t.mute || (solo && !t.solo) ? 0 : t.pre ? pre : post
-      A += send * c.aux
-      B += send * c.aux2
-      fx += post * c.send
-      if (t.group) group += post * bus
-      if (t.main) {
-        L += post * c.l
-        R += post * c.r
-      }
-      if (t.matrixOn) matrix += post
-      report(n.id + '/' + c.id, post, post, j)
-    }
-    const extra = group + (inputs.return || 0) + delay[i] * ret
-    delay[i] = fx
-    i = (i + 1) % delay.length
-    out.l = p.mute ? 0 : (L + extra) * gain * ml * Math.SQRT2
-    out.r = p.mute ? 0 : (R + extra) * gain * mr * Math.SQRT2
-    out.aux = A * a
-    out.aux2 = B * b
-    out.group = group
-    out.matrix = matrix * m
-    out.monitor = (p.solo ? A : (out.l + out.r) * 0.5) * mon
-    report(n.id + '/sum', out.l, out.r, j)
-  }
-}
-function processNode(n, rate, loads, phantom, report, files) {
-  const p = n.params
-  if (n.op === 'mixer') return mixer(n, rate, report)
-  const apply = strip(p, rate),
-    level = lin(p.level),
-    gain = lin(p.gain),
-    loss = lin(-p.loss),
-    outputs = n.ports.filter((p) => p.dir !== 'in')
-  let phase = 0,
-    seed = 127,
-    t = 0
-  const sample = files[n.id],
-    steps = (n.steps || []).map((s) =>
-      s.op === 'filter'
-        ? strip({ lpf: true, lp: s.value }, rate)
-        : s.op === 'limit'
-          ? (x) => bound(x, lin(s.value))
-          : s.op === 'invert'
-            ? (x) => -x
-            : s.op === 'offset'
-              ? (x) => x + s.value
-              : (x) => x * lin(s.value),
-    )
-  return (inputs, out, j) => {
-    let x = 0
-    for (const k in inputs) x += inputs[k]
-    if (p.enabled === false || p.mute || (p.requires48 && !phantom)) x = 0
-    else if (n.op === 'source') {
-      phase += (2 * Math.PI * p.frequency) / rate
-      const s = Math.sin(phase)
-      seed = (seed * 16807) % 2147483647
-      x =
-        level *
-        (sample?.length
-          ? sample[t % sample.length]
-          : p.wave === 'Triangle'
+import { signalSum, scale } from './routing.js'
+function sourceSignal(n, graph, rate, files, enabled, positions) {
+  const id = n.id,
+    keys = [P(id, 'level'), P(id, 'frequency'), P(id, 'wave')]
+  const sample = files[id]
+  const key = graph.sample(
+    id + ':source',
+    sample?.length ? [keys[0]] : keys,
+    sample?.length ? 'Loop decoded samples × level' : 'Oscillator at selected frequency × level',
+    (level, hz, wave) => {
+      const multiplier = lin(level.value)
+      const clock = (positions[id] ??= { phase: 0, seed: 127, t: 0 })
+      return () => {
+        if (sample?.length) return multiplier * sample[clock.t++ % sample.length]
+        clock.phase = (clock.phase + (2 * Math.PI * hz.value) / rate) % (8 * Math.PI)
+        const phase = clock.phase
+        const s = Math.sin(phase)
+        clock.seed = (clock.seed * 16807) % 2147483647
+        return (
+          multiplier *
+          (wave.value === 'Triangle'
             ? (2 / Math.PI) * Math.asin(s)
-            : p.wave === 'Noise'
-              ? seed / 1073741824 - 1
-              : p.wave === 'Program'
+            : wave.value === 'Noise'
+              ? clock.seed / 1073741824 - 1
+              : wave.value === 'Program'
                 ? 0.48 * s + 0.26 * Math.sin(phase * 1.25) + 0.18 * Math.sin(phase * 1.5)
                 : s)
-      t++
-    } else if (n.op === 'amplifier') {
-      for (const key in loads) {
-        const q = loads[key],
-          v = (key === 'outB' && p.mode === 'Stereo' ? inputs.b : inputs.in) || 0
-        // Line full scale represents 1 V RMS for a full-scale sine.
-        const y = (v * gain) / p.sensitivity
-        if (Math.abs(y) > q.voltage && !q.disabled)
-          report(n.id, 0, 0, j, 'Amplifier voltage clipping.')
-        out[key] = q.disabled ? 0 : bound(y, q.voltage)
+        )
       }
-      return
-    } else if (n.op === 'pass') x *= loss
-    else {
-      x = apply(x)
-      if (n.op === 'channel') x *= lin(p.fader)
-      if (n.op === 'custom') for (const fn of steps) x = fn(x)
-    }
-    for (const o of outputs) out[o.id] = o.from ? (inputs[o.from] || 0) * loss : x
-    if (!outputs.length) out.sink = x
-  }
+    },
+    { label: 'Source signal', generator: true },
+  )
+  return scale(graph, id + ':audible', key, enabled, { label: 'Source after mute and power' })
 }
-export function compile(project, rate = project.rate, files = {}) {
-  const g = flatten(project),
+export function compile(project, rate = project.rate, files = {}, positions = {}, previous) {
+  const graph = new PropertyGraph(previous),
     reg = library(project),
+    resolved = resolveProperties(project, reg, graph)
+  const g = flatten(resolved.project),
     issues = [],
     meters = {},
     loads = {},
-    waves = {}
+    waves = {},
+    checks = {},
+    probes = []
   function warn(id, text, edge) {
     if (!issues.some((w) => w.id === id && w.text === text && w.edge === edge))
       issues.push({ id, text, edge })
   }
   const valid = g.edges.filter((e) => {
-    const x = socket(find(g, e.a), e.ap),
-      y = socket(find(g, e.b), e.bp)
-    const problem = compatibility(x, y, e.kind, reg)
-    if (problem) warn(e.b, problem, e.id)
-    return !problem
-  })
-  const electrical = dc(
-    g.nodes,
-    valid.filter((e) => ['AC', 'DC'].includes(socket(find(g, e.a), e.ap).signal)),
-    warn,
-  )
-  for (const e of valid) {
-    const s = socket(find(g, e.a), e.ap)
-    if (['Sync', 'Control', 'Ground', 'Phantom'].includes(s.signal))
+    const a = socket(find(g, e.a), e.ap),
+      b = socket(find(g, e.b), e.bp)
+    const check = checkConnection(a, b, e.kind, reg, e)
+    checks[e.id] = check
+    for (const error of check.errors) warn(e.b, error, e.id)
+    if (['Sync', 'Control', 'Ground', 'Phantom'].includes(a?.signal))
       warn(e.b, 'Wiring only. This signal has no standalone solver.', e.id)
-  }
+    return !check.errors.length
+  })
+  const electricalEdges = valid.filter((e) =>
+    ['AC', 'DC'].includes(socket(find(g, e.a), e.ap).signal),
+  )
+  const { electrical, states } = powerNetwork(g, electricalEdges, graph, warn, reg)
   const edges = valid.filter((e) => audio.includes(socket(find(g, e.a), e.ap).signal))
   const pending = g.nodes.filter((n) => !['network', 'note'].includes(n.op))
-  const stages = [],
-    done = new Set()
-  function report(id, L, R, j, msg) {
-    if (msg) {
-      warn(id, msg)
-      return
-    }
-    const meter = (meters[id] ??= [0, 0])
-    meter[0] = Math.max(meter[0], Math.abs(L))
-    meter[1] = Math.max(meter[1], Math.abs(R))
-    if (waves[id]) waves[id][j] = L
+  const done = new Set(),
+    listen = []
+  function record(id, keys) {
+    if (!keys.length) return
+    waves[id] = null
+    meters[id] = [0, 0]
+    probes.push({ id, l: graph.get(keys[0]), r: graph.get(keys[1] || keys[0]) })
   }
+  for (const n of pending)
+    if (n.op === 'amplifier') loads[n.id] = amplifierLoads(n, edges, g.nodes, graph, warn)
+  const clipping = new Set()
   while (pending.length) {
     const i = pending.findIndex((n) =>
       edges.filter((e) => e.b === n.id).every((e) => done.has(e.a)),
@@ -318,104 +117,315 @@ export function compile(project, rate = project.rate, files = {}) {
       break
     }
     const [n] = pending.splice(i, 1),
-      id = n.id
+      { id, params: p } = n
     done.add(id)
-    const upstream = edges.filter((e) => e.b === id),
-      downstream = edges.filter((e) => e.a === id)
-    const phantom = downstream.some((e) => {
-      const target = find(g, e.b)
-      return (
-        socket(n, e.ap).shared === 'Phantom' &&
-        socket(target, e.bp).shared === 'Phantom' &&
-        (target.params.phantom || find(target.inside, e.bp)?.params.phantom)
-      )
-    })
-    if (n.params.requires48 && !phantom) warn(id, reg.rules.phantom)
-    if (n.op === 'amplifier') loads[id] = loading(n, edges, g.nodes, warn)
-    if (n.op === 'mixer') {
-      for (const e of upstream)
-        if (e.bp !== 'return' && !find(n.inside, e.bp))
-          warn(id, 'Input has no channel assignment.', e.id)
-    }
-    if (n.op === 'sink' && n.params.tap && !upstream.some((e) => loads[e.a]))
+    const incoming = edges.filter((e) => e.b === id),
+      outgoing = edges.filter((e) => e.a === id)
+    const inputs = n.ports.filter((s) => s.dir !== 'out' && audio.includes(s.signal)),
+      outputs = n.ports.filter((s) => s.dir !== 'in' && audio.includes(s.signal))
+    const multiple = n.op === 'sink' && incoming.filter((e) => loads[e.a]).length > 1
+    if (multiple) warn(id, 'Multiple amplifier feeds cannot share a speaker.')
+    if (n.op === 'sink' && !incoming.length) warn(id, 'No compatible incoming signal.')
+    if (n.op === 'sink' && p.tap && !incoming.some((e) => loads[e.a]))
       warn(id, 'No direct amplifier feed for this tap.')
-    if (n.op === 'sink' && !upstream.length) warn(id, 'No compatible incoming signal.')
-    if (n.op === 'mixer') {
-      for (const e of n.inside.edges)
-        if (e.b !== 'sum' || e.ap !== 'out' || e.bp !== 'in' || e.kind !== 'Auto')
-          warn(
-            id + '/' + e.a,
-            'Only logical channel-to-bus paths are supported in the mixer.',
-            e.id,
-          )
-      for (const c of n.inside.nodes.filter((c) => c.op === 'channel'))
-        waves[n.id + '/' + c.id] = null
-      waves[id + '/sum'] = null
-    }
-    waves[id] = null
-    if (n.op === 'sink' && upstream.filter((e) => loads[e.a]).length > 1)
-      warn(id, 'Multiple amplifier feeds cannot share a speaker. Disconnect extra sources.')
-    const routes = upstream.map((e) => {
-      const stage = stages.find((s) => s.n.id === e.a)
-      const q = loads[e.a]?.[e.ap]
-      const split = q?.series && q.z ? n.params.impedance / q.z : 1
-      return {
-        ...e,
-        out: stage.out,
-        scale:
-          n.op === 'sink' && upstream.filter((t) => loads[t.a]).length > 1
-            ? 0
-            : lin(-e.loss) * split,
+    const inputKeys = []
+    for (const s of inputs) {
+      const paths = []
+      for (const e of incoming.filter((e) => e.bp === s.id)) {
+        const source = portKey(e.a, e.ap)
+        if (!graph.nodes.has(source) || multiple) continue
+        const q = loads[e.a]?.[e.ap],
+          prefix = id + ':wire:' + e.id
+        const loss = graph.input(prefix + ':loss', e.loss, {
+          unit: 'dB',
+          edge: e.id,
+          label: 'Cable loss',
+        })
+        const split = q?.series && q.z
+        const factor = graph.derive(
+          prefix + ':factor',
+          [loss, ...(split ? [P(id, 'impedance'), q.prefix + 'z'] : [])],
+          {
+            text: split ? '10^(−loss/20) × Z / Ztotal' : '10^(−loss/20)',
+            run: (v, z, total) => lin(-v) * (split ? z / total : 1),
+          },
+          { edge: e.id, label: 'Cable multiplier' },
+        )
+        paths.push(
+          scale(graph, prefix + ':signal', source, factor, {
+            edge: e.id,
+            label: 'Received signal',
+            unit: signalUnit(s),
+          }),
+        )
       }
+      inputKeys.push(
+        signalSum(graph, portKey(id, s.id), paths, {
+          port: s.id,
+          label: s.name + ' input',
+          unit: signalUnit(s),
+        }),
+      )
+    }
+    let map = {},
+      value
+    const key = (k) => P(id, k)
+    const enabledKeys = [operating(id)]
+    if (n.op !== 'mixer' && p.mute !== undefined) enabledKeys.push(key('mute'))
+    if (p.requires48 !== undefined) {
+      const phantomFeeds = []
+      for (const e of outgoing) {
+        const target = find(g, e.b)
+        if (socket(n, e.ap).shared !== 'Phantom' || socket(target, e.bp).shared !== 'Phantom')
+          continue
+        const ref = P(target.op === 'mixer' ? e.b + '/' + e.bp : e.b, 'phantom')
+        if (graph.nodes.has(ref))
+          phantomFeeds.push(
+            graph.derive(id + ':phantom:' + e.id, [operating(e.b), ref], 'all', {
+              edge: e.id,
+              label: 'Reverse phantom feed',
+            }),
+          )
+      }
+      const phantom = graph.derive(
+        id + ':phantom',
+        [key('requires48'), ...(p.requires48 ? phantomFeeds : [])],
+        {
+          text: 'Phantom unnecessary or provided by an operating input',
+          run: (r, ...v) => !r || v.some(Boolean),
+        },
+        { label: 'Phantom requirement met' },
+      )
+      if (!graph.value(phantom)) warn(id, reg.rules.phantom)
+      enabledKeys.push(phantom)
+    }
+    const enabled = graph.derive(
+      id + ':state:audible',
+      enabledKeys,
+      {
+        text: 'Power and phantom available, mute clear',
+        run: (power, ...v) =>
+          power && (!(p.mute !== undefined && n.op !== 'mixer') || !v.shift()) && v.every(Boolean),
+      },
+      { label: 'Audio enabled' },
+    )
+    if (n.op === 'mixer') {
+      map = compileMixer(n, graph, rate, reg, warn, record)
+      for (const e of incoming)
+        if (!find(n.inside, e.bp) && !n.inside.nodes.some((x) => x.input === e.bp))
+          warn(id, 'Input has no channel assignment.', e.id)
+    } else if (n.op === 'source') value = sourceSignal(n, graph, rate, files, enabled, positions)
+    else if (n.op === 'amplifier') {
+      for (const s of outputs) {
+        if (!loads[id][s.id] || !['out', 'outB'].includes(s.id)) {
+          warn(id, 'Amplifier port ' + s.name + ' has no output stage assigned.')
+          continue
+        }
+        const q = loads[id][s.id],
+          src = portKey(id, s.id === 'outB' && p.mode === 'Stereo' ? 'b' : 'in')
+        const factor = graph.derive(
+          q.prefix + 'gain',
+          [key('gain'), key('sensitivity'), enabled, q.prefix + 'disabled'],
+          {
+            text: 'Active × 10^(gain / 20) / sensitivity',
+            run: (g, v, on, off) => (on && !off ? lin(g) / v : 0),
+          },
+          { label: s.name + ' gain' },
+        )
+        if (graph.nodes.has(src)) {
+          const signal = scale(graph, q.prefix + 'signal', src, factor, {
+            label: s.name + ' requested voltage',
+          })
+          map[s.id] = graph.sample(
+            q.prefix + 'limited',
+            [signal, q.prefix + 'voltage'],
+            'Clamp to voltage ceiling',
+            (x, ceiling) => () => {
+              if (Math.abs(x.value) > ceiling.value) clipping.add(id)
+              return bound(x.value, ceiling.value)
+            },
+            { unit: 'V', label: s.name + ' limited voltage' },
+          )
+        }
+      }
+    } else {
+      const input = signalSum(graph, id + ':input', inputKeys, {
+        label: 'Summed inputs',
+        unit: inputs[0] ? signalUnit(inputs[0]) : '',
+      })
+      if (n.op === 'pass') {
+        const factor = graph.derive(
+          id + ':attenuation',
+          [key('loss')],
+          { text: '10^(−loss / 20)', run: (v) => lin(-v) },
+          { label: 'Insertion multiplier' },
+        )
+        for (const s of outputs) {
+          const source = s.from ? portKey(id, s.from) : input
+          if (graph.nodes.has(source))
+            map[s.id] = scale(graph, id + ':path:' + s.id, source, factor, {
+              label: s.name + ' pass-through',
+            })
+        }
+      } else {
+        let post = chain(graph, id, n, input, rate)
+        for (const [i, step] of (n.steps || []).entries()) {
+          const amount = graph.input(id + ':step:' + i, step.value, { label: step.op + ' value' })
+          post = graph.sample(
+            id + ':stepSignal:' + i,
+            [post, amount],
+            step.op,
+            (x, v) => {
+              const fn =
+                step.op === 'filter'
+                  ? graph.processor(id + ':step:' + i, [rate, v.value], () =>
+                      processStage('Filters', { lpf: true, lp: v.value }, rate),
+                    )
+                  : step.op === 'limit'
+                    ? (s) => bound(s, lin(v.value))
+                    : step.op === 'invert'
+                      ? (s) => -s
+                      : step.op === 'offset'
+                        ? (s) => s + v.value
+                        : (s) => s * lin(v.value)
+              return () => fn(x.value)
+            },
+            { label: step.op, meter: true, generator: step.op === 'offset' },
+          )
+        }
+        value = scale(graph, id + ':processed', post, enabled, {
+          label: 'Processed signal',
+          unit: inputs[0] ? signalUnit(inputs[0]) : '',
+        })
+      }
+    }
+    const outputKeys = outputs.map((s) => {
+      const signal = map[s.id] || value
+      const k = portKey(id, s.id)
+      if (graph.nodes.has(k)) return k
+      return signalSum(graph, k, signal ? [signal] : [], {
+        port: s.id,
+        label: s.name + ' output',
+        meter: true,
+        unit: signalUnit(s),
+      })
     })
-    const input = Object.fromEntries(routes.map((e) => [e.bp, 0]))
-    const out = Object.fromEntries(n.ports.filter((p) => p.dir !== 'in').map((p) => [p.id, 0]))
-    const fn = processNode(n, rate, loads[id], phantom, report, files)
-    const keys = Object.keys(out)
-    stages.push({
-      n,
-      input,
-      out,
-      routes,
-      fn,
-      keys,
-      terminal: !downstream.length && n.op !== 'junction',
-      side: routes[0]?.ap,
-    })
+    if (!outputKeys.length && value) outputKeys.push(value)
+    record(id, outputKeys)
+    if (n.op === 'sink' && outputKeys.length) {
+      const voltage = !!(p.impedance || p.tap)
+      const rms = graph.measure(
+        id + ':rms',
+        voltage ? id + ':input' : outputKeys[0],
+        voltage ? Math.SQRT2 : 1,
+        voltage ? 'V' : 'FS',
+      )
+      const signal = inputs[0]?.signal
+      let resistance
+      if (p.impedance) resistance = P(id, 'impedance')
+      if (p.tap && ['70V', '100V'].includes(signal)) {
+        const nominal = graph.input(id + ':line', parseFloat(signal), {
+          label: 'Rated line',
+          unit: 'V',
+        })
+        resistance = graph.derive(id + ':tapLoad', [nominal, P(id, 'tap')], 'resistance', {
+          label: 'Tap impedance',
+          unit: 'Ω',
+        })
+      }
+      if (resistance) {
+        const delivered = graph.result(
+          id + ':delivered',
+          [rms, resistance],
+          { text: 'P = Vᵣₘₛ² / Z', run: (v, z) => (v * v) / z },
+          { label: 'Mean load power', unit: 'W' },
+        )
+        if (p.speakerSensitivity)
+          graph.result(
+            id + ':spl',
+            [delivered, P(id, 'speakerSensitivity')],
+            {
+              text: 'Sensitivity + 10 log₁₀(P / 1 W)',
+              run: (w, s) => (w > 0 ? s + 10 * Math.log10(w) : null),
+            },
+            { label: 'SPL estimate at 1 m', unit: 'dB' },
+          )
+      }
+    }
+    if (
+      outputKeys.length &&
+      ((n.op === 'sink' && n.art !== 'scope') || (!outgoing.length && n.op !== 'sink'))
+    ) {
+      const side = incoming[0]?.ap
+      listen.push({
+        sink: n.op === 'sink',
+        l: graph.get(outputKeys[0]),
+        r: graph.get(outputKeys[1] || outputKeys[0]),
+        scale: p.impedance || p.tap ? 1 / 50 : 1,
+        left: side !== 'r' && side !== 'outB',
+        right: side !== 'l' && side !== 'out',
+      })
+    }
   }
-  const sinks = stages.filter((s) => s.n.op === 'sink' && s.n.art !== 'scope')
+  graph.previous = null
+  const sinks = listen.some((s) => s.sink) ? listen.filter((s) => s.sink) : listen
+  const fixed = issues.length
   function render(count, collect = true) {
-    if (collect) for (const id in waves) waves[id] = new Float32Array(count)
-    for (const k in meters) meters[k].fill(0)
+    issues.length = fixed
+    clipping.clear()
+    graph.begin()
+    for (const probe of probes) if (collect) waves[probe.id] = new Float32Array(count)
     const left = new Float32Array(count),
       right = new Float32Array(count)
     for (let j = 0; j < count; j++) {
-      for (const s of stages) {
-        const { input, out, n, routes, keys } = s
-        for (const key in input) input[key] = 0
-        for (const e of routes) input[e.bp] += (e.out[e.ap] || 0) * e.scale
-        s.fn(input, out, j)
-        const L = out.sink ?? out[keys[0]] ?? 0,
-          R = out[keys[1]] ?? L
-        report(n.id, L, R, j)
-        if (sinks.length ? sinks.includes(s) : s.terminal) {
-          const scale = n.params.impedance || n.params.tap ? 1 / 50 : 1
-          if (s.side !== 'r' && s.side !== 'outB') left[j] += L * scale
-          if (s.side !== 'l' && s.side !== 'out') right[j] += R * scale
-        }
+      graph.tick()
+      if (collect) for (const probe of probes) waves[probe.id][j] = probe.l.value
+      for (const s of sinks) {
+        if (s.left) left[j] += s.l.value * s.scale
+        if (s.right) right[j] += s.r.value * s.scale
       }
     }
-    for (const s of stages) {
-      const { n } = s
+    graph.finish(count)
+    for (const probe of probes) {
+      const { id, l, r } = probe
+      meters[id][0] = l.peak
+      meters[id][1] = r.peak
+      const n = resolved.devices.get(id)
       if (
-        ['mixer', 'processor', 'channel', 'custom'].includes(n.op) &&
-        Math.max(...meters[n.id]) >= 1
+        ['mixer', 'processor', 'channel', 'custom'].includes(n?.op) &&
+        Math.max(l.peak, r.peak) >= 1
       )
-        warn(n.id, reg.rules.clip)
-      if (n.params.impedance && meters[n.id][0] ** 2 / n.params.impedance > n.params.watts)
-        warn(n.id, 'Estimated sine power exceeds speaker rating.')
+        warn(id, reg.rules.clip)
+      if (n?.params.impedance && graph.measurements[id + ':delivered'] > n.params.watts)
+        warn(id, 'Mean block power exceeds speaker rating.')
     }
-    return { left, right, meters, waves, issues, loads, electrical }
+    for (const id of clipping) warn(id, 'Amplifier voltage clipping.')
+    return {
+      left,
+      right,
+      meters,
+      waves,
+      measurements: graph.measurements,
+      issues,
+      loads,
+      electrical,
+      states,
+      checks,
+      graph,
+      resolved: resolved.project,
+      peaks: collect ? graph.peaks() : null,
+    }
   }
-  return { render, issues, meters, waves, loads, electrical }
+  return {
+    render,
+    issues,
+    meters,
+    waves,
+    loads,
+    electrical,
+    states,
+    graph,
+    checks,
+    resolved: resolved.project,
+  }
 }

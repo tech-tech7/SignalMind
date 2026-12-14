@@ -1,4 +1,5 @@
-import { uid, find, socket, clone, library, blocks } from './model.js'
+import { compile } from './engine.js'
+import { upgradeProject, uid, find, socket, clone, library, blocks } from './model.js'
 export function toGroup(g, ids) {
   const nodes = g.nodes.filter((n) => ids.includes(n.id))
   const edges = g.edges.filter((e) => ids.includes(e.a) && ids.includes(e.b))
@@ -39,6 +40,29 @@ export function toGroup(g, ids) {
   g.nodes.push(n)
   return n
 }
+// Rebase references by whole path segments. Stable local IDs can appear at
+// multiple nesting depths, so a global string replacement would be unsafe.
+export function rebaseReferences(project, moves) {
+  function rebase(key) {
+    for (const [before, after] of moves) {
+      if (key === before || key.startsWith(before + '/') || key.startsWith(before + ':'))
+        return after + key.slice(before.length)
+    }
+    return key
+  }
+  if (project.bindings)
+    project.bindings = Object.fromEntries(
+      Object.entries(project.bindings).map(([key, b]) => [
+        rebase(key),
+        { ...b, source: rebase(b.source) },
+      ]),
+    )
+  for (const ev of project.events) {
+    const parts = rebase([...ev.path, ev.node].join('/')).split('/')
+    ev.node = parts.pop()
+    ev.path = parts
+  }
+}
 export function validate(p) {
   const fail = () => {
     throw Error('Invalid SignalMind project. Check devices, ports, registry and routing.')
@@ -62,6 +86,7 @@ export function validate(p) {
       }
   }
   safe(p)
+  upgradeProject(p)
   for (const [k, v] of Object.entries(p.registry)) {
     if (!Object.hasOwn(reg, k) || typeof v !== 'object' || !v) fail()
     for (const [id, a] of Object.entries(v)) {
@@ -76,6 +101,8 @@ export function validate(p) {
           a.pins > 512
         )
           fail()
+      } else if (k === 'cableSpecs') {
+        checkSpec(a)
       } else if (k === 'properties') {
         if (
           typeof a.title !== 'string' ||
@@ -86,6 +113,22 @@ export function validate(p) {
           fail()
       } else if (typeof a !== 'string') fail()
     }
+  }
+  function checkSpec(spec) {
+    if (!spec || typeof spec !== 'object') fail()
+    if (
+      spec.map &&
+      (!Array.isArray(spec.map) || !spec.map.every(Number.isInteger) || spec.map.length > 512)
+    )
+      fail()
+    for (const key of ['protocols', 'genders'])
+      if (
+        spec[key] &&
+        (!Array.isArray(spec[key]) || !spec[key].every((x) => typeof x === 'string'))
+      )
+        fail()
+    for (const key of ['maxCurrent', 'maxVoltage', 'channels'])
+      if (spec[key] != null && (!Number.isFinite(spec[key]) || spec[key] < 0)) fail()
   }
   let count = 0
   const str = (x) => typeof x === 'string'
@@ -117,6 +160,36 @@ export function validate(p) {
         fail()
       for (const attr of ['references', 'provenance'])
         if (n[attr] && Object.values(n[attr]).some((v) => !str(v))) fail()
+      if (n.outputs && (!Array.isArray(n.outputs) || n.outputs.length > 2 || !n.outputs.every(id)))
+        fail()
+      for (const k of ['bypass', 'inserts'])
+        if (
+          n[k] &&
+          (!Array.isArray(n[k]) ||
+            !n[k].every((s) => blocks.includes(s)) ||
+            new Set(n[k]).size !== n[k].length)
+        )
+          fail()
+      if (n.params.powerMode && !['Internal', 'AC', 'DC'].includes(n.params.powerMode)) fail()
+      if (
+        ['AC', 'DC'].includes(n.params.powerMode) &&
+        (!Number.isFinite(n.params.nominal) ||
+          !Number.isFinite(n.params.demand) ||
+          !Number.isFinite(n.params.tolerance))
+      )
+        fail()
+      if (n.op === 'mixer') {
+        const routed = new Set()
+        for (const b of n.inside.nodes.filter((c) => c.op === 'junction')) {
+          if (!Array.isArray(b.inserts) || !Array.isArray(b.outputs)) fail()
+          for (const out of b.outputs) {
+            if (routed.has(out)) fail()
+            routed.add(out)
+          }
+          for (const k of ['level', 'muteKey', 'balance', 'delayKey'])
+            if (b[k] && !Object.hasOwn(n.params, b[k])) fail()
+        }
+      }
       if (n.op === 'amplifier' && typeof n.params.mode !== 'string') fail()
       for (const [k, v] of Object.entries(n.params))
         if (
@@ -149,16 +222,40 @@ export function validate(p) {
         fail()
       for (const s of n.ports)
         if (
+          (s.pinout && (!Array.isArray(s.pinout) || s.pinout.some((x) => !str(x)))) ||
           !id(s.id) ||
           ![s.name, s.connector, s.signal, s.dir, s.protocol, s.gender, s.role].every(str) ||
           (s.binding != null && !str(s.binding)) ||
-          !Number.isFinite(s.channels) ||
+          !Number.isInteger(s.channels) ||
+          s.channels < 1 ||
+          !['in', 'out', 'io'].includes(s.dir) ||
+          ['sampleRate', 'maxVoltage', 'maxCurrent', 'currentDraw', 'impedance'].some(
+            (k) => s[k] != null && (!Number.isFinite(s[k]) || s[k] < 0),
+          ) ||
           !Object.hasOwn(reg.signals, s.signal) ||
           !Object.hasOwn(reg.connectors, s.connector)
         )
           fail()
       if (new Set(n.ports.map((a) => a.id)).size !== n.ports.length) fail()
       check(n.inside)
+    }
+    if (new Set(g.edges.map((e) => e.id)).size !== g.edges.length) fail()
+    for (const e of g.edges) {
+      if (e.spec) checkSpec(e.spec)
+      if (
+        ['channels', 'channelStart'].some(
+          (k) => e[k] != null && (!Number.isInteger(e[k]) || e[k] < 1),
+        )
+      )
+        fail()
+      if (
+        e.send &&
+        (!['Input', 'Pre', 'Post', 'Linked', ...blocks].includes(e.send.tap) ||
+          !Number.isFinite(e.send.gain) ||
+          e.send.gain < -90 ||
+          e.send.gain > 24)
+      )
+        fail()
     }
     for (const e of g.edges)
       if (
@@ -188,5 +285,7 @@ export function validate(p) {
       !['number', 'boolean', 'string'].includes(typeof ev.value)
     )
       fail()
+  // Validate required equation inputs before the editor adopts a snapshot.
+  compile(p)
   return p
 }

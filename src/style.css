@@ -1439,3 +1439,355 @@ footer button:not(.bad) .lucide-circle-check {
     font-size: 16px;
   }
 }
+
+/* Computation and routing inspectors */
+.powerOn {
+  color: var(--teal);
+}
+.modal.Dependency,
+.modal.Dependencies {
+  width: min(1000px, calc(100vw - 30px));
+}
+.graphLayout {
+  display: grid;
+  grid-template-columns: 1fr 1.2fr 1fr;
+  gap: 16px;
+  margin: 18px 0;
+  align-items: center;
+}
+.adjacent {
+  min-width: 0;
+  max-height: 53vh;
+  overflow: auto;
+  scrollbar-gutter: stable;
+}
+.adjacent h4 {
+  position: sticky;
+  top: 0;
+  background: #191a1f;
+  z-index: 1;
+  border-bottom: 1px solid var(--line);
+  padding: 10px 0;
+  margin: 0 0 9px;
+  color: var(--dim);
+}
+.graphPoint {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  text-align: left;
+  width: 100%;
+  white-space: normal;
+  padding: 10px 12px;
+  gap: 5px 8px;
+  background: #212329;
+  border: 1px solid #3d414a;
+  border-left: 3px solid #8d9fae;
+  font-size: 13px;
+  min-width: 0;
+}
+.graphPoint:hover {
+  background: #2c3039;
+  border-color: var(--accent);
+}
+.graphPoint span,
+.graphPoint small {
+  overflow-wrap: anywhere;
+}
+.graphPoint small {
+  grid-column: 1/-1;
+  font-size: 12px;
+}
+.graphPoint b {
+  color: #bac6d3;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.graphPoint.signal {
+  border-left-color: var(--teal);
+}
+.graphPoint.equation {
+  border-left-color: #c19bf7;
+}
+.graphConnection {
+  display: flex;
+  align-items: center;
+  margin: 6px 0;
+}
+.graphConnection .btn {
+  color: #9bb0c2;
+}
+.graphConnection .btn:hover,
+.tracebuttons button:hover {
+  color: var(--accent);
+}
+.graphFocus {
+  border: 1px solid #af5935;
+  background: #222124;
+  box-shadow: 0 0 0 4px #ff79410a;
+  padding: 18px 15px;
+  border-radius: 12px;
+  min-width: 0;
+}
+.graphFocus h3 {
+  margin: 5px 0 12px;
+}
+.graphFocus strong {
+  color: #ff945d;
+  font-size: 19px;
+  font-weight: 600;
+  display: block;
+  margin-bottom: 12px;
+  overflow-wrap: anywhere;
+}
+.graphFocus .formula {
+  color: #d5d9df;
+  border: 1px solid #403e45;
+  line-height: 1.45;
+  font-size: 13px;
+  width: 100%;
+  padding: 10px;
+}
+.graphFocus .formula:hover {
+  border-color: #bf7755;
+}
+.tracebuttons,
+.downlink {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 13px;
+  gap: 6px;
+  margin: 14px 0 0;
+}
+.tracebuttons button {
+  background: #353238;
+  border: 1px solid #48444a;
+  padding: 8px;
+  flex: 1;
+  font-size: 12px;
+}
+.downlink {
+  justify-content: center;
+  margin: 14px 0;
+  color: var(--dim);
+}
+.graphSearch {
+  margin: 12px 0;
+}
+.graphList {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 9px;
+}
+.binding {
+  padding: 14px 0;
+  border-top: 1px solid var(--line);
+}
+.binding summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  color: var(--teal);
+  font-weight: 550;
+}
+.binding .split {
+  margin: 10px 0;
+}
+.binding input {
+  margin-top: 6px;
+}
+.Mixer .tabs {
+  margin-bottom: 12px;
+}
+.stageMeters {
+  margin: 18px 0;
+  border: 1px solid #30343b;
+  border-radius: 10px;
+  padding: 13px;
+  background: #141619;
+}
+.stageMeters h4 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 8px;
+  color: #cbd0d6;
+  font-size: 13px;
+}
+.stageMeters button {
+  width: 100%;
+  display: grid;
+  grid-template-columns: 105px 1fr 48px;
+  text-align: left;
+  gap: 12px;
+  padding: 5px 4px;
+  font-size: 12px;
+  color: #c1c7cf;
+}
+.stageMeters button b {
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  color: #dbe4eb;
+}
+.peakRail {
+  height: 7px;
+  background: #31343b;
+  mask: repeating-linear-gradient(90deg, #000 0 5px, transparent 5px 7px);
+}
+.peakRail i {
+  display: block;
+  height: 100%;
+  background: linear-gradient(90deg, #2ab59f, #73e3b5);
+}
+.busTools,
+.sendRow {
+  display: grid;
+  gap: 10px;
+  align-items: center;
+}
+.busTools {
+  grid-template-columns: 1fr 1fr 110px auto;
+  margin: 15px 0;
+}
+.busLabels {
+  padding-top: 8px;
+}
+.sendRow {
+  grid-template-columns: 32px minmax(100px, 1fr) 142px 85px 32px 32px;
+  border-bottom: 1px solid var(--line);
+  padding: 9px 0;
+}
+.routeLabel {
+  font-size: 13px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.routeLabel b {
+  font-weight: 540;
+}
+.routeLabel small {
+  display: block;
+  margin-top: 4px;
+}
+.routeSwitch {
+  background: #383c44;
+  border-radius: 14px;
+  width: 32px;
+  height: 18px;
+  padding: 3px;
+  justify-content: flex-start;
+}
+.routeSwitch span {
+  background: white;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+}
+.routeSwitch.engaged {
+  background: #168774;
+  justify-content: flex-end;
+}
+.chips button.engaged {
+  color: var(--teal);
+  background: #1b3935;
+}
+.sendRow select,
+.sendRow input {
+  font-size: 13px;
+}
+.sendRow .number {
+  padding: 7px;
+}
+.Cable .sendRow,
+.Connection .sendRow {
+  grid-template-columns: 32px 1fr 1fr;
+}
+.pinRow {
+  font-size: 13px;
+  color: #c1c7cf;
+}
+.portPanel {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(110px, 1fr));
+  gap: 12px;
+  background: #121418;
+  padding: 16px;
+  border: 1px solid #34373b;
+  border-radius: 10px;
+}
+.portPanel button {
+  flex-direction: column;
+  gap: 5px;
+  padding: 9px 5px;
+  border: 1px solid #34383f;
+  white-space: normal;
+  background: linear-gradient(#27292e, #1b1c20);
+}
+.portPanel button.patched {
+  border-bottom: 3px solid var(--signal);
+}
+.portPanel button:hover {
+  border-color: var(--accent);
+}
+.portPanel strong {
+  font-size: 13px;
+  font-weight: 550;
+}
+@media (max-width: 760px) {
+  .graphLayout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .graphFocus {
+    grid-row: 1;
+  }
+  .adjacent {
+    max-height: none;
+  }
+  .graphLayout .adjacent h4 {
+    position: static;
+  }
+  .sendRow {
+    grid-template-columns: 32px minmax(72px, 1fr) minmax(100px, 1fr);
+    gap: 7px;
+  }
+  .sendRow .number {
+    grid-column: 2;
+  }
+  .sendRow .btn:last-child {
+    grid-row: 2;
+    grid-column: 1;
+  }
+  .busTools {
+    grid-template-columns: 1fr auto;
+  }
+  .busTools select:first-child,
+  .busTools input {
+    grid-column: 1/-1;
+  }
+  .Mixer .tabs {
+    justify-content: flex-start;
+    overflow-x: auto;
+    gap: 13px;
+  }
+  .stageMeters button {
+    grid-template-columns: 82px 1fr 40px;
+  }
+}
+@media (max-width: 448px) {
+  .topTools {
+    flex-wrap: wrap;
+    row-gap: 5px;
+  }
+  .topTools .tools:first-of-type {
+    gap: 0;
+  }
+  .topTools .tools .btn {
+    min-width: 23px;
+  }
+  .topTools .tools select {
+    width: 72px;
+    background-position: right 1px center;
+  }
+}

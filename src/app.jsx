@@ -1,3 +1,5 @@
+import { parameter, indexDevices } from './dependencies.js'
+import { setSupply } from './model.js'
 import React, { useState, useMemo, useEffect, useRef } from 'react'
 import { createRoot } from 'react-dom/client'
 import {
@@ -19,7 +21,7 @@ import {
   Cable,
 } from 'lucide-react'
 import { example, create, find, at, clone, uid, library, setMode, templates } from './model.js'
-import { validate, toGroup } from './project.js'
+import { validate, toGroup, rebaseReferences } from './project.js'
 import { compile } from './engine.js'
 import { Btn, Library, Inspector } from './ui.jsx'
 import { Canvas } from './canvas.jsx'
@@ -56,7 +58,8 @@ function App() {
     [traceMode, setTrace] = useState(''),
     [toast, setToast] = useState(''),
     [fitKey, fit] = useState(0),
-    [hot, flash] = useState(false)
+    [hot, flash] = useState(false),
+    [rootProperty, setRootProperty] = useState(null)
   const [playing, setPlaying] = useState(false),
     [muted, mute] = useState(false),
     [monitor, setMonitor] = useState(null),
@@ -67,12 +70,15 @@ function App() {
     spark = useRef(),
     scheduled = useRef([]),
     loading = useRef(false)
-  const g = at(p, path) || p,
+  const analysis = useMemo(() => compile(p, p.rate, files).render(4096), [p, files])
+  // Tie every worklet snapshot to the model that produced it.
+  const revision = useMemo(() => uid(), [analysis])
+  const effective = analysis.resolved
+  const g = at(effective, path) || effective,
     n = find(g, selected[0])
   const full = (id) => [...path, id].join('/')
   const reg = useMemo(() => library(p), [p])
-  const analysis = useMemo(() => compile(p, p.rate, files).render(4096), [p, files])
-  const live = playing && monitor ? monitor : analysis,
+  const live = playing && monitor?.revision === revision ? monitor : analysis,
     issues = live.issues
   useEffect(() => {
     const next = [p, ...projects.filter((a) => a.id !== p.id)]
@@ -85,7 +91,11 @@ function App() {
     }
     if (player.current) {
       const changed = player.current.files !== files
-      player.current.node.port.postMessage({ project: p, files: changed ? files : undefined })
+      player.current.node.port.postMessage({
+        project: p,
+        revision,
+        files: changed ? files : undefined,
+      })
       player.current.files = files
     }
   }, [p, files])
@@ -101,6 +111,18 @@ function App() {
     const d = clone(p),
       h = history.current
     fn(d)
+    if (d.bindings) {
+      const devices = indexDevices(d)
+      for (const [k, b] of Object.entries(d.bindings)) {
+        if (
+          [k, b.source].some((ref) => {
+            const [owner, , prop] = ref.split(':')
+            return !Object.hasOwn(devices.get(owner)?.params || {}, prop)
+          })
+        )
+          delete d.bindings[k]
+      }
+    }
     if (!key || h.key !== key || Date.now() - h.t > 500) h.undo = [...h.undo.slice(-79), p]
     h.key = key
     h.t = Date.now()
@@ -124,19 +146,45 @@ function App() {
     }
   }
   const editNode = (id, fn, key) => graph((d) => fn(find(d, id)), key)
-  const param = (id, k, v) => {
-    editNode(
-      id,
-      (d) => {
-        ;(d.provenance ??= {})[k] = 'User-defined'
-        if (k === 'mode' && d.op === 'amplifier') setMode(d, v)
-        else d.params[k] = v
-      },
-      full(id) + k,
-    )
+  function editOwner(owner, fn, key) {
+    setProject((d) => fn(indexDevices(d).get(owner)), key)
+  }
+  function updateProperty(owner, k, v) {
+    const id = parameter(owner, k)
+    if (p.bindings?.[id]) {
+      show('Dependency', id)
+      return
+    }
+    const parts = owner.split('/'),
+      local = parts.pop()
+    setProject((project) => {
+      const sub = at(project, parts),
+        d = find(sub, local)
+      ;(d.provenance ??= {})[k] = 'User-defined'
+      if (k === 'powerMode') {
+        setSupply(d, v)
+        sub.edges = sub.edges.filter(
+          (e) => !(e.b === local && e.bp.startsWith('power')) || v !== 'Internal',
+        )
+      } else if (k === 'mode' && d.op === 'amplifier') setMode(d, v)
+      else d.params[k] = v
+    }, id)
+    setRootProperty(id)
     flash(true)
     clearTimeout(spark.current)
-    spark.current = setTimeout(() => flash(false), 1100)
+    spark.current = setTimeout(() => flash(false), 1700)
+  }
+  const param = (id, k, v) => updateProperty(full(id), k, v)
+  function traceProperty(id, mode, local = false) {
+    const owner = analysis.graph.nodes.get(id)?.owner
+    if (!owner) return
+    const parts = owner.split('/')
+    setPath(local ? parts.slice(0, -1) : [])
+    pick([local ? parts.at(-1) : parts[0]])
+    dismiss()
+    setRootProperty(id)
+    setTrace(mode)
+    if (narrow()) setInspector(false)
   }
   function show(title, data) {
     stack((a) => [...a, { title, data }])
@@ -147,6 +195,7 @@ function App() {
     pick((a) =>
       !id ? [] : multi ? (a.includes(id) ? a.filter((x) => x !== id) : [id, ...a]) : [id],
     )
+    setRootProperty(null)
     setTrace('')
     if (id && !multi) {
       setInspector(true)
@@ -157,15 +206,28 @@ function App() {
     dismiss()
     setPath(next)
     pick([])
+    setRootProperty(null)
     setTrace('')
+  }
+  function moveReferences(project, moves) {
+    rebaseReferences(project, moves)
+    // Keep both paths available for undo while sharing the decoded samples.
+    if (Object.keys(files).length) {
+      const next = { ...files }
+      for (const [key, value] of Object.entries(files))
+        for (const [a, b] of moves)
+          if (key === a || key.startsWith(a + '/')) next[b + key.slice(a.length)] = value
+      setFiles(next)
+    }
   }
   function enter(id) {
     const item = find(g, id)
     if (item.op === 'channel') return show('Chain', id)
-    if (item.op === 'junction') return show('Operation', id)
+    if (['junction', 'inlet'].includes(item.op)) return show('Operation', id)
     if (!['group', 'mixer'].includes(item.op)) {
       // Keep external identity and map the existing device through the new boundary.
-      editNode(id, (d) => {
+      setProject((project) => {
+        const d = find(at(project, path), id)
         const child = { ...clone(d), id: uid(), x: 0, y: 0 }
         d.inside = { nodes: [child], edges: [] }
         d.ports = d.ports.map((p) => ({ ...p, binding: child.id + ':' + p.id }))
@@ -174,6 +236,7 @@ function App() {
         d.panel = []
         d.params = {}
         d.art = 'group'
+        moveReferences(project, [[full(id), full(id) + '/' + child.id]])
       })
       notice('Composite created. Edit boundary port bindings in the parent view.')
     }
@@ -198,9 +261,13 @@ function App() {
       return notice('The mixer requires its summing bus.')
     setProject((d) => {
       const a = at(d, path)
+      const boundary = selected.flatMap((id) => {
+        const child = find(a, id)
+        return child?.outputs || [child?.input || id]
+      })
       a.nodes = a.nodes.filter((t) => !selected.includes(t.id))
       a.edges = a.edges.filter((e) => !selected.includes(e.a) && !selected.includes(e.b))
-      let del = selected
+      let del = boundary
       for (let i = path.length - 1; i >= 0; i--) {
         const parent = at(d, path.slice(0, i)),
           owner = find(parent, path[i])
@@ -227,11 +294,15 @@ function App() {
   }
   function group() {
     if (selected.length < 2) return
-    if (selected.some((id) => ['junction', 'channel'].includes(find(g, id)?.op)))
+    if (selected.some((id) => ['junction', 'channel', 'inlet'].includes(find(g, id)?.op)))
       return notice('Mixer strips are already grouped by the console.')
     let id
-    graph((d) => {
-      id = toGroup(d, selected).id
+    setProject((project) => {
+      id = toGroup(at(project, path), selected).id
+      moveReferences(
+        project,
+        selected.map((s) => [full(s), full(id) + '/' + s]),
+      )
     })
     select(id)
   }
@@ -267,15 +338,17 @@ function App() {
         stop()
       }
       player.current = { audio, node, volume, files }
-      node.port.postMessage({ project: p, files })
+      node.port.postMessage({ project: p, revision, files })
       setPlaying(true)
       for (const ev of p.events)
         scheduled.current.push(
           setTimeout(
             () =>
               put((old) => {
-                const d = clone(old),
-                  a = find(at(d, ev.path), ev.node)
+                const d = clone(old)
+                const current = d.events.find((x) => x.id === ev.id)
+                if (!current) return old
+                const a = find(at(d, current.path), current.node)
                 if (a && Object.hasOwn(a.params, ev.k)) {
                   a.params[ev.k] = ev.value
                   ;(a.provenance ??= {})[ev.k] = 'Scheduled change'
@@ -336,7 +409,7 @@ function App() {
     const id = ids.pop()
     navigate(ids)
     select(id)
-    if (w.edge) show('Cable', w.edge)
+    if (w.edge && at(p, ids)?.edges.some((e) => e.id === w.edge)) show('Cable', w.edge)
   }
   useEffect(() => {
     const key = (e) => {
@@ -399,8 +472,16 @@ function App() {
     openInspector,
     hideInspector: () => setInspector(false),
     traceMode,
-    setTrace,
+    setTrace: (mode) => {
+      setRootProperty(null)
+      setTrace(mode)
+    },
     hot,
+    rootProperty,
+    traceProperty,
+    updateProperty,
+    editOwner,
+    effective,
     cable,
     setCable,
     analysis,
