@@ -1,0 +1,23 @@
+{
+  "name": "signalmind",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "npm run build && node --test --test-isolation=none tests/*.test.js",
+    "start": "python3 -m http.server 3000 -d dist",
+    "prestart": "npm run build"
+  },
+  "dependencies": {
+    "@fontsource-variable/inter": "5.2.8",
+    "lucide-react": "0.555.0",
+    "react": "19.2.3",
+    "react-dom": "19.2.3"
+  },
+  "devDependencies": {
+    "esbuild": "0.27.2",
+    "jsdom": "^26.1.0",
+    "prettier": "^3.6.2"
+  }
+}
