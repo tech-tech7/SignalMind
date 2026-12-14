@@ -224,11 +224,15 @@ test('production worklet retains oscillator, delay, filters and dynamics on unre
 
 test('internal trace opens the mixer canvas and highlights paths actually driven by the strip', async (t) => {
   const { query, click, text } = await mount(t)
+  const toolbar = query('.topTools')
+  assert.ok(![...toolbar.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim()))
+  assert.ok(!query('[title="All routes"]'))
   await text('Open mixer', '.inspector')
   await text('Meters')
   await click('.stageMeters button')
   await text('Effects inside')
   assert.ok(query('.canvas .floating').textContent.includes('Downstream'))
+  assert.ok(query('[title="All routes"]'))
   assert.ok(query('.hit path[stroke-width="4"]'))
   assert.ok(query('.node.dim'))
   assert.ok(query('.node.lit'))

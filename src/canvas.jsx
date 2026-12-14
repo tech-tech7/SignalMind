@@ -206,7 +206,7 @@ export function Canvas({ ctx }) {
     }
   }
   const dep = ctx.analysis.graph
-  const internal = path.length && ctx.pathNames.length && g.nodes.some((x) => x.op === 'junction')
+  const internal = path.length > 0 && g.nodes.some((x) => x.op === 'junction')
   const [showPaths, setPaths] = useState(false)
   const focus = ctx.rootProperty && dep.nodes.get(ctx.rootProperty)
   const traced = focus && (traceMode || hot) ? dep.trace(focus.id, traceMode === 'Upstream') : null
